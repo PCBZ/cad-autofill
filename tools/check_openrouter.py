@@ -9,33 +9,32 @@ It prints the key's limit and usage (numbers only, never the key) and OK or the 
 model. Exit status 0 means the key has a credit limit and every call succeeded.
 """
 
-import json
 import os
 import sys
 import tomllib
-import urllib.error
-import urllib.request
 from pathlib import Path
 
-from dotenv import load_dotenv  # requirements-extract.txt
+import httpx  # requirements-extract.txt
+from dotenv import load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 API = "https://openrouter.ai/api/v1"
 
 
 def request(path: str, key: str, body: dict | None = None) -> dict:
-    req = urllib.request.Request(
-        f"{API}/{path}",
-        data=json.dumps(body).encode() if body is not None else None,
-        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-    )
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        return json.load(resp)
+    """GET, or POST `body` as JSON; raises httpx.HTTPError on a network or HTTP error."""
+    headers = {"Authorization": f"Bearer {key}"}
+    if body is None:
+        resp = httpx.get(f"{API}/{path}", headers=headers, timeout=60)
+    else:
+        resp = httpx.post(f"{API}/{path}", headers=headers, json=body, timeout=60)
+    resp.raise_for_status()
+    return resp.json()
 
 
 def error_text(e: Exception) -> str:
-    if isinstance(e, urllib.error.HTTPError):
-        return f"HTTP {e.code}: {e.read().decode(errors='replace')[:300]}"
+    if isinstance(e, httpx.HTTPStatusError):
+        return f"HTTP {e.response.status_code}: {e.response.text[:300]}"
     return str(e)
 
 
