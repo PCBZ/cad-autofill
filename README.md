@@ -59,6 +59,15 @@ Step 0 below needs none of these. They are needed from M1 (extraction) on.
    `OPENROUTER_API_KEY`.
 3. In the account's privacy settings, allow only providers that do not train
    on prompts.
+4. Copy `.env.example` to `.env` (never commit it), fill in the key, and check it:
+
+   ```powershell
+   .\.venv\Scripts\python.exe tools\check_openrouter.py
+   ```
+
+   It prints the key's credit limit and usage, and makes one tiny call (the word OK,
+   no shipment data) to each model in `config/settings.toml`. Exit status 0 means
+   the key has a limit and both calls worked.
 
 The same key is used for:
 
