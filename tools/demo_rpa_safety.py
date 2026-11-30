@@ -83,6 +83,11 @@ def demo_emergency_stop(guard: SafetyGuard) -> None:
 
 def demo_focus(guard: SafetyGuard) -> None:
     print("\n--- Abort when the target loses focus ---")
+    # This console has focus right now (you just typed Enter into it), not the
+    # target window. Pressing Enter always leaves the console focused, so the
+    # click has to happen AFTER input() returns: give a few seconds for it.
+    ask("Press Enter, then you'll have 3s to click the target window to the front.")
+    time.sleep(3)
     try:
         guard.check_focus()
         record("Focus check passes while the target is in front", True)
@@ -129,13 +134,20 @@ def demo_unknown_window(guard: SafetyGuard, target_pid: int, expected_titles: li
         # script (and every other open app) must not itself count as unexpected.
         return [c.title for c in enumerate_windows() if c.pid == target_pid and not c.minimized]
 
+    # The target process typically has its own always-present helper windows
+    # (a GDI+ window, an IME window, a toolkit window, ...) that are not the
+    # window you'd type `expected_titles` for and are not "popups" either.
+    # Snapshot them now as a baseline so only a window that appears LATER
+    # (or is blank/missing) counts as unexpected.
+    baseline_titles = set(list_titles())
+
     def screenshot(path: str) -> None:
         import pyautogui
 
         pyautogui.screenshot(path)
 
     def is_expected(title: str) -> bool:
-        return _title_is_expected(title, expected_titles)
+        return title in baseline_titles or _title_is_expected(title, expected_titles)
 
     try:
         guard.check_for_unknown_windows(
