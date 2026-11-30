@@ -1,5 +1,5 @@
-"""Human review of validation failures (issue #36): the report, corrections.toml, and
-applying what a person filled in.
+"""Human review of validation failures (issue #36): corrections.toml and applying what a
+person filled in. The report next to it is src/report.py.
 
     validate failed -> write_review: shipment.json, validation_report.md, corrections.toml
     a person fills in corrections.toml (a `value`, or `accept = true` with a `note`)
@@ -23,14 +23,11 @@ from src.schema import (
     ReviewAccepted,
     ReviewCorrected,
     ReviewRecord,
-    Scalar,
     Shipment,
     ValidationIssue,
 )
-from src.validator import DOCUMENT_NAMES
 
 CORRECTIONS = "corrections.toml"
-SOURCE_NAMES = {**DOCUMENT_NAMES, "lines_sum": "sum of lines", "human": "person"}
 
 CORRECTIONS_HELP = """\
 # Corrections for this shipment: one [[correction]] per open validation issue.
@@ -71,61 +68,6 @@ def corrections_toml(issues: list[ValidationIssue]) -> str:
     return CORRECTIONS_HELP + tomli_w.dumps({"correction": entries})
 
 
-def report(name: str, shipment: Shipment) -> str:
-    """validation_report.md: each issue with every document's value and the page."""
-    validation = shipment.validation
-    open_issues = validation.open_issues
-    accepted = [i for i in validation.issues if i.accepted]
-    result = "passed" if validation.passed else f"FAILED, {len(open_issues)} open issue(s)"
-    lines = [f"# Validation report: {name}", "", f"Result: {result}"]
-    if open_issues:
-        lines += ["", "## Open issues", ""]
-        for issue in open_issues:
-            lines += _issue_section(issue, shipment)
-        next_step = (
-            f"Fill in {CORRECTIONS} next to this report, then run "
-            "`python main.py extract <shipment folder>` again."
-        )
-        lines += [next_step, ""]
-    if accepted:
-        notes = {r.field: r.note for r in shipment.review if isinstance(r, ReviewAccepted)}
-        lines += ["", "## Accepted issues (check these at final review)", ""]
-        for issue in accepted:
-            lines += _issue_section(issue, shipment)
-            lines += [f"Accepted: {notes.get(issue.field, '')}", ""]
-    corrected = [r for r in shipment.review if isinstance(r, ReviewCorrected)]
-    if corrected:
-        lines += ["", "## Values corrected at review", ""]
-        lines += [
-            f"- `{r.field}`: {_cell(r.old)} -> {_cell(r.new)}" + (f" ({r.note})" if r.note else "")
-            for r in corrected
-        ]
-    return "\n".join(lines).rstrip() + "\n"
-
-
-def _issue_section(issue: ValidationIssue, shipment: Shipment) -> list[str]:
-    field = _get(shipment, issue.field)
-    rows = [
-        f"| {SOURCE_NAMES.get(source, source)} | {_cell(value)} | "
-        + (str(field.page) if field and field.source == source and field.page else "")
-        + " |"
-        for source, value in issue.found.items()
-    ]
-    section = [f"### `{issue.field}`", "", issue.issue, ""]
-    if rows:
-        section += ["| Document | Value | Page |", "| --- | --- | --- |", *rows, ""]
-    if field is not None:
-        source = SOURCE_NAMES.get(field.source, field.source)
-        section += [f"Value used now: {_cell(field.value)} (from {source})", ""]
-    return section
-
-
-def _cell(value: Scalar | None) -> str:
-    if value is None or value == "":
-        return "(none)"
-    return str(value).replace("|", "\\|").replace("\n", " ")
-
-
 # --- reading and applying -------------------------------------------------------------
 
 
@@ -157,7 +99,7 @@ def apply(shipment: Shipment, corrections: CorrectionsFile) -> list[ReviewRecord
                 ReviewAccepted(field=c.field, action="accepted", values=values, note=c.note)
             )
             continue
-        old = _get(shipment, c.field)
+        old = get_field(shipment, c.field)
         _set(
             shipment,
             c.field,
@@ -190,7 +132,8 @@ def _header_name(field: str) -> str:
     return field.removeprefix("header.") if field.startswith("header.") else ""
 
 
-def _get(shipment: Shipment, field: str) -> HeaderField | None:
+def get_field(shipment: Shipment, field: str) -> HeaderField | None:
+    """The value a validation issue is about: "invoice_total" or "header.<name>"."""
     if field == "invoice_total":
         return shipment.invoice_total
     name = _header_name(field)

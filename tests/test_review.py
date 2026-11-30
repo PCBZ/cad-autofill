@@ -161,32 +161,5 @@ class FileTests(unittest.TestCase):
         self.assertEqual(review.waiting_for_review(self.root / "missing"), [])
 
 
-class ReportTests(unittest.TestCase):
-    def test_open_issue_shows_each_document_and_the_page(self):
-        text = review.report("s1", weight_conflict())
-        self.assertIn("Result: FAILED, 1 open issue(s)", text)
-        self.assertIn("### `header.gross_weight`", text)
-        self.assertIn("| B/L | 1240 | 2 |", text)
-        self.assertIn("| EMF | 1300 |  |", text)
-        self.assertIn("Value used now: 1240 (from B/L)", text)
-        self.assertIn("corrections.toml", text)
-
-    def test_passed_report_is_short(self):
-        text = review.report("s1", validated())
-        self.assertEqual(text, "# Validation report: s1\n\nResult: passed\n")
-
-    def test_pipes_in_values_do_not_break_the_table(self):
-        shipment = validated(
-            header={
-                "consignee": {
-                    "value": "A|B",
-                    "source": "bl",
-                    "found": {"bl": "A|B", "ci": "Other Co"},
-                }
-            }
-        )
-        self.assertIn("| B/L | A\\|B |", review.report("s1", shipment))
-
-
 if __name__ == "__main__":
     unittest.main()

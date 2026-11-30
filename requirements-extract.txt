@@ -20,4 +20,5 @@ typesafe-sdk>=0.7.5          # Jev via OpenRouter
 pydantic>=2.5
 openpyxl>=3.1
 tomli-w>=1.0                 # write corrections.toml (reading TOML uses stdlib tomllib)
+jinja2>=3.1                  # validation_report.md template (installed with crewai anyway)
 python-dotenv>=1.0

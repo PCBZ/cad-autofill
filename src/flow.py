@@ -18,7 +18,7 @@ from pathlib import Path
 from crewai.flow.flow import Flow, listen, or_, router, start
 from opentelemetry.trace import Span
 
-from src import review, validator
+from src import report, review, validator
 from src.schema import Email, Shipment, ShipmentState
 from src.telemetry import RunTrace
 from src.text.pdf_text import PdfReadError, PdfText, read_pdf
@@ -210,7 +210,7 @@ class ShipmentFlow(Flow[ShipmentState]):
         )
         if shipment.validation is not None:
             (self.output_dir / "validation_report.md").write_text(
-                review.report(self.shipment_dir.name, shipment), encoding="utf-8"
+                report.generate_report(self.shipment_dir.name, shipment), encoding="utf-8"
             )
 
 
