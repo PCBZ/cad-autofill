@@ -7,6 +7,7 @@ import io
 import json
 import sys
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -288,6 +289,33 @@ class FlowTests(unittest.TestCase):
         report = (self.output_dir / "validation_report.md").read_text()
         self.assertIn("Accepted issues", report)
         self.assertIn("EMF counts the pallets", report)
+
+    def test_a_reviewed_shipment_is_not_extracted_again(self):
+        from src.flow import OUTCOME_ALREADY_REVIEWED, OUTCOME_DONE
+
+        self.add_pdfs()
+        self.run_flow(FakeExtractor(conflict_shipment()))
+        fill_in(self.output_dir, {"invoice_total": "2500", "header.gross_weight": "1240"})
+        self.assertEqual(self.run_flow(FakeExtractor(make_shipment())).outcome, OUTCOME_DONE)
+        extractor = FakeExtractor(make_shipment())
+        state = self.run_flow(extractor)
+        self.assertEqual(state.outcome, OUTCOME_ALREADY_REVIEWED)
+        self.assertIn("delete", state.messages[0])
+        self.assertEqual(extractor.calls, [])
+        self.assertEqual(len(self.saved().review), 2)  # kept
+        # Deleting the output folder starts over.
+        shutil.rmtree(self.output_dir)
+        self.assertEqual(self.run_flow(extractor).outcome, OUTCOME_DONE)
+        self.assertEqual(len(extractor.calls), 1)
+
+    def test_a_second_round_report_shows_the_typed_total_as_the_persons(self):
+        self.add_pdfs()
+        self.run_flow(FakeExtractor(conflict_shipment()))
+        fill_in(self.output_dir, {"invoice_total": "2400", "header.gross_weight": "1240"})
+        self.run_flow(FakeExtractor(make_shipment()))
+        report = (self.output_dir / "validation_report.md").read_text()
+        self.assertIn("| person | 2400.0 |", report)
+        self.assertNotIn("| CI |", report)
 
     def test_a_mistake_in_corrections_changes_nothing(self):
         from src.flow import OUTCOME_NEEDS_REVIEW

@@ -3,6 +3,7 @@
     load -> extract -> validate -+- passed -> classify -> write_csv -> done
                                  `- failed -> write_review -> stop for a person
     load (corrections.toml found) -> apply_corrections -> validate -> ...
+    load (already reviewed, no corrections.toml) -> stop: delete output/<shipment>/ to redo
 
 Only extraction needs a model, so it is the one step passed in from outside
 (`extractor`): the extraction crew (src/crews/extraction) in main.py, a fake in tests. The other
@@ -29,6 +30,7 @@ OUTCOME_UNREADABLE = "unreadable"
 OUTCOME_SCANNED = "scanned"
 OUTCOME_NEEDS_REVIEW = "needs_review"
 OUTCOME_EXTRACTION_FAILED = "extraction_failed"
+OUTCOME_ALREADY_REVIEWED = "already_reviewed"
 
 Extractor = Callable[[list[PdfText]], Shipment]
 
@@ -75,8 +77,24 @@ class ShipmentFlow(Flow[ShipmentState]):
                     saved.read_text(encoding="utf-8")
                 )
                 return
+            if self._already_reviewed():
+                # A fresh run would overwrite the person's values and the review log.
+                return self._stop(
+                    OUTCOME_ALREADY_REVIEWED,
+                    f"{self.output_dir / 'shipment.json'} has values a person gave at review; "
+                    f"to extract again from the PDFs, delete {self.output_dir} first",
+                )
             span.set_attribute("mode", "fresh")
             self._read_inputs(span)
+
+    def _already_reviewed(self) -> bool:
+        saved = self.output_dir / "shipment.json"
+        if not saved.exists():
+            return False
+        try:
+            return bool(Shipment.model_validate_json(saved.read_text(encoding="utf-8")).review)
+        except (OSError, ValueError):
+            return False  # unreadable: nothing worth keeping, extract again
 
     def _read_inputs(self, span: Span) -> None:
         pdfs = sorted(p for p in self.shipment_dir.iterdir() if p.suffix.lower() == ".pdf")
