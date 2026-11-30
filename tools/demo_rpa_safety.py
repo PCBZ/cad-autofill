@@ -26,10 +26,13 @@ The single-instance lock needs two consoles instead of a target window:
 
 The unknown-popup check only looks at the target process's own top-level
 windows (per issue #21: an unrelated app must not stop the run just for being
-open), so when it asks you to open "an unexpected window", open one from the
-SAME process -- Notepad's File > Open dialog, or an unlisted Candata dialog --
-not a separate application (e.g. Calculator): a separate app's window has a
-different pid and would never be seen by this check.
+open), so when it asks you to open "an unexpected window", open one that is
+actually hosted IN that process -- Notepad's Find dialog (Ctrl+F) is a safe
+bet; its File > Open dialog is not, since modern Notepad hosts that in a
+separate process, so a pid-scoped check never sees it. For Candata, use an
+unlisted dialog from within Candata itself. Not a separate application (e.g.
+Calculator): a separate app's window has a different pid and would never be
+seen by this check either.
 
 Do not save or submit any Candata entry, and do not paste shipment data or
 screenshots into the issue -- only the PASS/FAIL lines.
@@ -86,8 +89,9 @@ def demo_focus(guard: SafetyGuard) -> None:
     # This console has focus right now (you just typed Enter into it), not the
     # target window. Pressing Enter always leaves the console focused, so the
     # click has to happen AFTER input() returns: give a few seconds for it.
-    ask("Press Enter, then you'll have 3s to click the target window to the front.")
-    time.sleep(3)
+    ask("Press Enter, then CLICK THE TARGET WINDOW within the next 5 seconds.")
+    print("Click it now -- checking focus in 5s...")
+    time.sleep(5)
     try:
         guard.check_focus()
         record("Focus check passes while the target is in front", True)
@@ -161,9 +165,10 @@ def demo_unknown_window(guard: SafetyGuard, target_pid: int, expected_titles: li
         record("No unexpected window present", False, f"unexpected: {exc}")
 
     ask(
-        "Open a dialog from THIS SAME app that wasn't listed as expected "
-        "(Notepad: File > Open; Candata: an unlisted dialog) -- not a separate "
-        "app like Calculator, which has a different pid and won't be seen. "
+        "Open a dialog hosted IN this same process (Notepad: Ctrl+F Find; "
+        "Candata: an unlisted dialog from within Candata) -- not File > Open "
+        "(hosted elsewhere in modern Notepad) and not a separate app like "
+        "Calculator, either of which has a different pid and won't be seen. "
         "Then come back here."
     )
     try:
