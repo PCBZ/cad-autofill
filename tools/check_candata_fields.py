@@ -79,8 +79,13 @@ def parse_args(argv=None) -> argparse.Namespace:
     )
     p.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="path to header_fields.toml")
     p.add_argument("--settings", type=Path, default=DEFAULT_SETTINGS, help="path to settings.toml")
-    p.add_argument("--title", default="candata", help="window title regex, case-insensitive")
-    p.add_argument("--process", default=None, help="process exe name regex, e.g. 'candata'")
+    p.add_argument(
+        "--title",
+        default=".",
+        help="window title regex, case-insensitive (default: any -- Candata's title is "
+        "the customer/shipment name, not the word 'candata')",
+    )
+    p.add_argument("--process", default="candata", help="process exe name regex (default: candata)")
     p.add_argument(
         "--handle",
         default=None,
@@ -134,8 +139,9 @@ def main(argv=None) -> int:
     guard = SafetyGuard(target.pid)
     try:
         with guard:
-            wrapper = pywinauto.Desktop(backend=backend).window(handle=target.hwnd).wrapper_object()
-            wrapper.wait("exists ready", timeout=wait_seconds)
+            spec = pywinauto.Desktop(backend=backend).window(handle=target.hwnd)
+            spec.wait("exists ready", timeout=wait_seconds)
+            wrapper = spec.wrapper_object()
             _check_focus_and_popups(guard, target.pid)
 
             root = PywinautoView(wrapper)
