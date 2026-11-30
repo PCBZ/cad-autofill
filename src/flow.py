@@ -3,11 +3,12 @@
     load -> extract -> validate -+- passed -> classify -> write_csv -> done
                                  `- failed -> write_review -> stop for a person
     load (corrections.toml found) -> apply_corrections -> validate -> ...
+    load (already reviewed, no corrections.toml) -> stop: delete output/<shipment>/ to redo
 
 Only extraction needs a model, so it is the one step passed in from outside
 (`extractor`): the extraction crew (src/crews/extraction) in main.py, a fake in tests. The other
-steps are code. Steps that belong to later issues are stubs that say so:
-apply_corrections and the full review files (#36), classify (#18, #19), write_csv (#11).
+steps are code; the review files and corrections are src/review.py (#36). Steps that
+belong to later issues are stubs that say so: classify (#18, #19), write_csv (#11).
 
 The Flow state is not persisted: a stopped run resumes from output/<shipment>/shipment.json.
 """
@@ -18,7 +19,7 @@ from pathlib import Path
 from crewai.flow.flow import Flow, listen, or_, router, start
 from opentelemetry.trace import Span
 
-from src import validator
+from src import report, review, validator
 from src.schema import Email, Shipment, ShipmentState
 from src.telemetry import RunTrace
 from src.text.pdf_text import PdfReadError, PdfText, read_pdf
@@ -29,6 +30,7 @@ OUTCOME_UNREADABLE = "unreadable"
 OUTCOME_SCANNED = "scanned"
 OUTCOME_NEEDS_REVIEW = "needs_review"
 OUTCOME_EXTRACTION_FAILED = "extraction_failed"
+OUTCOME_ALREADY_REVIEWED = "already_reviewed"
 
 Extractor = Callable[[list[PdfText]], Shipment]
 
@@ -64,19 +66,35 @@ class ShipmentFlow(Flow[ShipmentState]):
     def load(self) -> None:
         with self.trace.step("load") as span:
             self.output_dir.mkdir(parents=True, exist_ok=True)
-            if (self.output_dir / "corrections.toml").exists():
+            if (self.output_dir / review.CORRECTIONS).exists():
                 span.set_attribute("mode", "resume")
                 saved = self.output_dir / "shipment.json"
                 if not saved.exists():
                     return self._stop(
-                        OUTCOME_UNREADABLE, f"corrections.toml found but {saved} is missing"
+                        OUTCOME_UNREADABLE, f"{review.CORRECTIONS} found but {saved} is missing"
                     )
                 self.state.shipment = Shipment.model_validate_json(
                     saved.read_text(encoding="utf-8")
                 )
                 return
+            if self._already_reviewed():
+                # A fresh run would overwrite the person's values and the review log.
+                return self._stop(
+                    OUTCOME_ALREADY_REVIEWED,
+                    f"{self.output_dir / 'shipment.json'} has values a person gave at review; "
+                    f"to extract again from the PDFs, delete {self.output_dir} first",
+                )
             span.set_attribute("mode", "fresh")
             self._read_inputs(span)
+
+    def _already_reviewed(self) -> bool:
+        saved = self.output_dir / "shipment.json"
+        if not saved.exists():
+            return False
+        try:
+            return bool(Shipment.model_validate_json(saved.read_text(encoding="utf-8")).review)
+        except (OSError, ValueError):
+            return False  # unreadable: nothing worth keeping, extract again
 
     def _read_inputs(self, span: Span) -> None:
         pdfs = sorted(p for p in self.shipment_dir.iterdir() if p.suffix.lower() == ".pdf")
@@ -132,9 +150,30 @@ class ShipmentFlow(Flow[ShipmentState]):
 
     @listen("resume")
     def apply_corrections(self) -> None:
-        raise NotImplementedError(
-            "applying corrections.toml is not implemented yet (see issue #36)"
-        )
+        with self.trace.step("apply_corrections") as span:
+            path = self.output_dir / review.CORRECTIONS
+            try:
+                corrections = review.read_corrections(path)
+                self.state.corrections = corrections.correction
+                still_open = corrections.open_entries()
+                span.set_attribute("open_entries", len(still_open))
+                if still_open:
+                    return self._stop(
+                        OUTCOME_NEEDS_REVIEW,
+                        f"{path} still has {len(still_open)} open entr"
+                        + ("y" if len(still_open) == 1 else "ies")
+                        + ": "
+                        + ", ".join(c.field for c in still_open)
+                        + "; give a `value`, or `accept = true` with a `note`, then run "
+                        "extract again",
+                    )
+                records = review.apply(self.state.shipment, corrections)
+            except review.ReviewError as e:
+                return self._stop(OUTCOME_NEEDS_REVIEW, str(e))
+            span.set_attribute("applied", len(records))
+            # Save before renaming: the amended shipment.json is never older than the rename.
+            self._save()
+            review.archive(path)
 
     # --- validate ---------------------------------------------------------------
 
@@ -151,15 +190,16 @@ class ShipmentFlow(Flow[ShipmentState]):
 
     @listen("failed")
     def write_review(self) -> None:
-        # Stub: saves the shipment and a short report. The full review files
-        # (corrections.toml with one entry per open issue) are issue #36.
         with self.trace.step("write_review"):
             self._save()
+            open_issues = self.state.shipment.validation.open_issues
+            corrections = self.output_dir / review.CORRECTIONS
+            corrections.write_text(review.corrections_toml(open_issues), encoding="utf-8")
             self._stop(
                 OUTCOME_NEEDS_REVIEW,
-                f"validation failed, {len(self.state.shipment.validation.open_issues)} open "
-                f"issue(s); see {self.output_dir / 'validation_report.md'} "
-                "(corrections.toml is not written yet, issue #36)",
+                f"validation failed, {len(open_issues)} open issue(s); see "
+                f"{self.output_dir / 'validation_report.md'}, fill in {corrections}, "
+                "then run extract again",
             )
 
     # --- classify, write_csv --------------------------------------------------
@@ -186,24 +226,10 @@ class ShipmentFlow(Flow[ShipmentState]):
         (self.output_dir / "shipment.json").write_text(
             shipment.model_dump_json(indent=2, by_alias=True, exclude_none=True), encoding="utf-8"
         )
-        (self.output_dir / "validation_report.md").write_text(
-            _report(self.shipment_dir.name, shipment), encoding="utf-8"
-        )
-
-
-def _report(name: str, shipment: Shipment) -> str:
-    """A short validation report. The detailed one (value per document and page) is issue #36."""
-    validation = shipment.validation
-    lines = [f"# Validation report: {name}", ""]
-    lines.append("Result: " + ("passed" if validation.passed else "FAILED"))
-    for title, issues in (
-        ("Open issues", validation.open_issues),
-        ("Accepted issues", [i for i in validation.issues if i.accepted]),
-    ):
-        if issues:
-            lines += ["", f"## {title}", ""]
-            lines += [f"- `{i.field}`: {i.issue}. Found: {i.found}" for i in issues]
-    return "\n".join(lines) + "\n"
+        if shipment.validation is not None:
+            (self.output_dir / "validation_report.md").write_text(
+                report.generate_report(self.shipment_dir.name, shipment), encoding="utf-8"
+            )
 
 
 def run_extract(

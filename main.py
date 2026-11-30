@@ -94,6 +94,11 @@ def extract(settings: dict, shipment: Path) -> int:
         return not_implemented(str(e))
     for message in state.messages:
         print(message)
+    from src.review import waiting_for_review
+
+    others = [n for n in waiting_for_review(output_dir.parent) if n != shipment.name]
+    if others:
+        print("other shipments waiting for review: " + ", ".join(others))
     return 0 if state.outcome == OUTCOME_DONE else EXIT_NEEDS_PERSON
 
 

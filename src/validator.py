@@ -49,7 +49,7 @@ def _check_total(shipment: Shipment, tolerance: float) -> list[ValidationIssue]:
             ValidationIssue(
                 field="invoice_total",
                 issue=f"invoice total {total.value!r} is not a number",
-                found={"ci": total.value},
+                found={total.source: total.value},
             )
         ]
     lines_sum = math.fsum(line.amount for line in shipment.lines)
@@ -61,7 +61,8 @@ def _check_total(shipment: Shipment, tolerance: float) -> list[ValidationIssue]:
             issue=(
                 f"sum of lines {lines_sum:,.2f} does not equal invoice total {total_value:,.2f}"
             ),
-            found={"lines_sum": round(lines_sum, 4), "ci": total_value},
+            # Keyed by where the total came from: "ci", or "human" once a person typed it.
+            found={"lines_sum": round(lines_sum, 4), total.source: total_value},
         )
     ]
 

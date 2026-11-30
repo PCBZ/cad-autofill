@@ -1,0 +1,51 @@
+{#- validation_report.md. Filled in by src/report.py (generate_report). -#}
+{% macro issue_section(issue) %}
+### `{{ issue.field }}`
+
+{{ issue.issue }}
+
+{% if issue.rows %}
+| Document | Value | Page |
+| --- | --- | --- |
+{% for row in issue.rows %}
+| {{ row.document }} | {{ row.value | cell }} | {{ row.page }} |
+{% endfor %}
+
+{% endif %}
+{% if issue.used %}
+Value used now: {{ issue.used.value | cell }} (from {{ issue.used.source }})
+
+{% endif %}
+{% endmacro %}
+# Validation report: {{ name }}
+
+Result: {{ "passed" if passed else "FAILED, %d open issue(s)" % open_issues | length }}
+{% if open_issues %}
+
+## Open issues
+
+{% for issue in open_issues %}
+{{ issue_section(issue) }}
+{%- endfor %}
+Fill in {{ corrections_file }} next to this report, then run `python main.py extract <shipment folder>` again.
+{% endif %}
+{% if accepted %}
+
+## Accepted issues (check these at final review)
+
+{% for issue in accepted %}
+{{ issue_section(issue) }}
+{%- if issue.note %}
+Accepted: {{ issue.note }}
+
+{% endif %}
+{% endfor %}
+{% endif %}
+{% if corrected %}
+
+## Values corrected at review
+
+{% for r in corrected %}
+- `{{ r.field }}`: {{ r.old | cell }} -> {{ r.new | cell }}{{ " (%s)" % r.note if r.note }}
+{% endfor %}
+{% endif %}

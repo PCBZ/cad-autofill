@@ -141,6 +141,16 @@ class TotalTests(unittest.TestCase):
         self.assertEqual(issue.field, "invoice_total")
         self.assertIn("not a number", issue.issue)
 
+    def test_a_typed_total_is_recorded_as_the_persons(self):
+        data = make_shipment(invoice_total={"value": "2400", "source": "human"})
+        (issue,) = run(data).issues
+        self.assertEqual(issue.found, {"lines_sum": 2500.0, "human": 2400.0})
+
+    def test_a_typed_total_that_is_not_a_number(self):
+        data = make_shipment(invoice_total={"value": "about 2500", "source": "human"})
+        (issue,) = run(data).issues
+        self.assertEqual(issue.found, {"human": "about 2500"})
+
     def test_no_lines(self):
         (issue,) = run(make_shipment(lines=[])).issues
         self.assertEqual(issue.field, "lines")
