@@ -88,10 +88,14 @@ def demo_focus(guard: SafetyGuard) -> None:
     print("\n--- Abort when the target loses focus ---")
     # This console has focus right now (you just typed Enter into it), not the
     # target window. Pressing Enter always leaves the console focused, so the
-    # click has to happen AFTER input() returns: give a few seconds for it.
-    ask("Press Enter, then CLICK THE TARGET WINDOW within the next 5 seconds.")
-    print("Click it now -- checking focus in 5s...")
-    time.sleep(5)
+    # click has to happen AFTER input() returns. Poll for it instead of a fixed
+    # sleep: this only needs the window brought up at some point, not at an
+    # exact moment.
+    ask("Press Enter, then click the target window to bring it to the front.")
+    print("Waiting up to 10s for the target window to come to the front...")
+    deadline = time.perf_counter() + 10
+    while time.perf_counter() < deadline and guard._get_foreground_pid() != guard.target_pid:
+        time.sleep(0.2)
     try:
         guard.check_focus()
         record("Focus check passes while the target is in front", True)
