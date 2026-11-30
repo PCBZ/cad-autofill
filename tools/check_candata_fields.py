@@ -23,6 +23,7 @@ resolved, and the locator/relation used.
 
 import argparse
 import sys
+import time
 import tomllib
 from pathlib import Path
 
@@ -41,10 +42,22 @@ def _read_toml(path: Path) -> dict:
         return tomllib.load(fh)
 
 
+def _wait_for_focus(guard: SafetyGuard, target_pid: int, timeout: float = 10) -> None:
+    """The console running this command has focus when it starts, not Candata.
+    Poll instead of checking immediately, so there's time to click Candata up."""
+    if guard._get_foreground_pid() == target_pid:
+        return
+    print(f"Click the Candata window to bring it to the front (waiting up to {timeout:g}s)...")
+    deadline = time.perf_counter() + timeout
+    while time.perf_counter() < deadline and guard._get_foreground_pid() != target_pid:
+        time.sleep(0.2)
+
+
 def _check_focus_and_popups(guard: SafetyGuard, target_pid: int) -> None:
     """One focus check, and one unknown-window check scoped to the target
     process (own always-present helper windows are allowed; new ones are not).
     """
+    _wait_for_focus(guard, target_pid)
     guard.check_focus()
 
     def list_titles() -> list[str]:
