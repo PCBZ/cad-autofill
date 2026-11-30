@@ -24,6 +24,13 @@ The single-instance lock needs two consoles instead of a target window:
     python tools/demo_rpa_safety.py --lock-only        (run this first, leave it waiting)
     python tools/demo_rpa_safety.py --lock-only         (then this, in a second console)
 
+The unknown-popup check only looks at the target process's own top-level
+windows (per issue #21: an unrelated app must not stop the run just for being
+open), so when it asks you to open "an unexpected window", open one from the
+SAME process -- Notepad's File > Open dialog, or an unlisted Candata dialog --
+not a separate application (e.g. Calculator): a separate app's window has a
+different pid and would never be seen by this check.
+
 Do not save or submit any Candata entry, and do not paste shipment data or
 screenshots into the issue -- only the PASS/FAIL lines.
 """
@@ -108,17 +115,19 @@ def demo_wait_until() -> None:
 
 
 def _title_is_expected(title: str, expected_titles: list[str]) -> bool:
-    return title == "" or any(t.lower() in title.lower() for t in expected_titles)
+    return any(t.lower() in title.lower() for t in expected_titles)
 
 
-def demo_unknown_window(guard: SafetyGuard, expected_titles: list[str]) -> None:
+def demo_unknown_window(guard: SafetyGuard, target_pid: int, expected_titles: list[str]) -> None:
     print("\n--- Unknown popup: screenshot and stop ---")
     out_dir = Path("output")
     out_dir.mkdir(exist_ok=True)
     screenshot_path = str(out_dir / "rpa_safety_demo_popup.png")
 
     def list_titles() -> list[str]:
-        return [c.title for c in enumerate_windows() if not c.minimized]
+        # Scoped to the target process's own windows: the console running this
+        # script (and every other open app) must not itself count as unexpected.
+        return [c.title for c in enumerate_windows() if c.pid == target_pid and not c.minimized]
 
     def screenshot(path: str) -> None:
         import pyautogui
@@ -139,7 +148,12 @@ def demo_unknown_window(guard: SafetyGuard, expected_titles: list[str]) -> None:
     except StopRun as exc:
         record("No unexpected window present", False, f"unexpected: {exc}")
 
-    ask("Open an unrelated window (e.g. Calculator), then come back here.")
+    ask(
+        "Open a dialog from THIS SAME app that wasn't listed as expected "
+        "(Notepad: File > Open; Candata: an unlisted dialog) -- not a separate "
+        "app like Calculator, which has a different pid and won't be seen. "
+        "Then come back here."
+    )
     try:
         guard.check_for_unknown_windows(
             is_expected,
@@ -227,7 +241,9 @@ def main(argv: list[str] | None = None) -> int:
     demo_emergency_stop(SafetyGuard(target.pid))
     demo_focus(SafetyGuard(target.pid))
     demo_wait_until()
-    demo_unknown_window(SafetyGuard(target.pid), expected_titles=[target.title or args.title])
+    demo_unknown_window(
+        SafetyGuard(target.pid), target.pid, expected_titles=[target.title or args.title]
+    )
     demo_pre_run_warning()
     demo_single_instance_lock(lock_only=False)
 
