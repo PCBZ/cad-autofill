@@ -18,6 +18,7 @@ sys.path.insert(0, str(HERE))
 
 import pymupdf
 
+from src.review import read_corrections
 from src.schema import Shipment
 from test_pdf_text import INVOICE_LINES, add_text_page, make_scan
 from test_validator import make_shipment
@@ -52,6 +53,41 @@ class FakeExtractor:
 
 def bad_total_shipment() -> dict:
     return make_shipment(invoice_total={"value": 9999.0, "source": "ci"})
+
+
+def weight_conflict_shipment() -> dict:
+    """The B/L and the EMF give different gross weights."""
+    data = make_shipment()
+    data["header"]["gross_weight"] = {
+        "value": 1240,
+        "source": "bl",
+        "page": 2,
+        "found": {"bl": 1240, "emf": 1300},
+    }
+    return data
+
+
+def conflict_shipment() -> dict:
+    """A wrong invoice total and a gross weight the documents disagree on."""
+    data = weight_conflict_shipment()
+    data["invoice_total"] = {"value": 9999.0, "source": "ci"}
+    return data
+
+
+def fill_in(output_dir: Path, values: dict, accept: dict | None = None) -> None:
+    """Fill in corrections.toml the way a person would: by editing the text."""
+    path = output_dir / "corrections.toml"
+    entries = path.read_text().split("[[correction]]")
+    for i, entry in enumerate(entries):
+        for field, value in values.items():
+            if f'field = "{field}"' in entry:
+                entry = entry.replace('value = ""', f'value = "{value}"')
+        for field, note in (accept or {}).items():
+            if f'field = "{field}"' in entry:
+                entry = entry.replace("accept = false", "accept = true")
+                entry = entry.replace('note = ""', f'note = "{note}"')
+        entries[i] = entry
+    path.write_text("[[correction]]".join(entries))
 
 
 @unittest.skipUnless(HAVE_CREWAI, "needs requirements-extract.txt")
@@ -166,17 +202,109 @@ class FlowTests(unittest.TestCase):
         self.assertIsNone(state.shipment)
         self.assertNotIn("validate", [s["name"] for s in self.spans()])
 
-    def test_corrections_file_resumes_without_the_extractor(self):
+    def test_failed_validation_writes_corrections_toml(self):
         self.add_pdfs()
-        self.output_dir.mkdir(parents=True)
-        (self.output_dir / "shipment.json").write_text(
-            Shipment.model_validate(make_shipment()).model_dump_json(by_alias=True)
+        self.run_flow(FakeExtractor(conflict_shipment()))
+        corrections = read_corrections(self.output_dir / "corrections.toml")
+        self.assertEqual(
+            [c.field for c in corrections.correction], ["invoice_total", "header.gross_weight"]
         )
-        (self.output_dir / "corrections.toml").write_text("")
+        self.assertTrue(all(c.is_open for c in corrections.correction))
+        weight = corrections.correction[1]
+        self.assertEqual(weight.found, {"bl": 1240, "emf": 1300})
+        report = (self.output_dir / "validation_report.md").read_text()
+        self.assertIn("| EMF | 1300 |", report)
+        self.assertIn("| B/L | 1240 | 2 |", report)  # the page of the value used
+
+    def test_filled_in_corrections_finish_without_the_extractor(self):
+        from src.flow import OUTCOME_DONE
+
+        self.add_pdfs()
+        self.run_flow(FakeExtractor(conflict_shipment()))
+        fill_in(self.output_dir, {"invoice_total": "2500", "header.gross_weight": "1240"})
         extractor = FakeExtractor(make_shipment())
-        with self.assertRaisesRegex(NotImplementedError, "#36"):
-            self.run_flow(extractor)
+        state = self.run_flow(extractor)
+        self.assertEqual(state.outcome, OUTCOME_DONE)
         self.assertEqual(extractor.calls, [])
+        saved = self.saved()
+        self.assertTrue(saved.validation.passed)
+        self.assertEqual(saved.header.gross_weight.source, "human")
+        self.assertEqual(saved.invoice_total.value, "2500")  # as typed; the validator reads it
+        self.assertEqual([r.field for r in saved.review], ["invoice_total", "header.gross_weight"])
+        self.assertFalse((self.output_dir / "corrections.toml").exists())
+        self.assertTrue((self.output_dir / "corrections.1.toml").exists())
+        self.assertIn(
+            "Values corrected at review", (self.output_dir / "validation_report.md").read_text()
+        )
+
+    def test_an_open_entry_stops_without_the_extractor(self):
+        from src.flow import OUTCOME_NEEDS_REVIEW
+
+        self.add_pdfs()
+        self.run_flow(FakeExtractor(conflict_shipment()))
+        fill_in(self.output_dir, {"invoice_total": "2500"})
+        extractor = FakeExtractor(make_shipment())
+        state = self.run_flow(extractor)
+        self.assertEqual(state.outcome, OUTCOME_NEEDS_REVIEW)
+        self.assertEqual(extractor.calls, [])
+        self.assertIn("1 open entry: header.gross_weight", state.messages[0])
+        self.assertTrue((self.output_dir / "corrections.toml").exists())  # not applied
+        self.assertEqual(self.saved().review, [])
+
+    def test_a_second_round_keeps_the_first_rounds_corrections(self):
+        from src.flow import OUTCOME_DONE, OUTCOME_NEEDS_REVIEW
+
+        self.add_pdfs()
+        self.run_flow(FakeExtractor(conflict_shipment()))
+        # Round 1: the weight is right, the total still wrong.
+        fill_in(self.output_dir, {"invoice_total": "2400", "header.gross_weight": "1240"})
+        state = self.run_flow(FakeExtractor(make_shipment()))
+        self.assertEqual(state.outcome, OUTCOME_NEEDS_REVIEW)
+        corrections = read_corrections(self.output_dir / "corrections.toml")
+        self.assertEqual([c.field for c in corrections.correction], ["invoice_total"])
+        # Round 2.
+        fill_in(self.output_dir, {"invoice_total": "2500"})
+        state = self.run_flow(FakeExtractor(make_shipment()))
+        self.assertEqual(state.outcome, OUTCOME_DONE)
+        saved = self.saved()
+        self.assertEqual(saved.header.gross_weight.value, "1240")
+        self.assertEqual(saved.header.gross_weight.source, "human")
+        self.assertEqual(len(saved.review), 3)
+        self.assertTrue((self.output_dir / "corrections.2.toml").exists())
+
+    def test_an_accepted_issue_does_not_block_and_stays_in_the_report(self):
+        from src.flow import OUTCOME_DONE
+
+        self.add_pdfs()
+        self.run_flow(FakeExtractor(weight_conflict_shipment()))
+        fill_in(self.output_dir, {}, accept={"header.gross_weight": "EMF counts the pallets"})
+        state = self.run_flow(FakeExtractor(make_shipment()))
+        self.assertEqual(state.outcome, OUTCOME_DONE)
+        self.assertIn("write_csv", [s["name"] for s in self.spans()])
+        saved = self.saved()
+        self.assertTrue(saved.validation.passed)
+        self.assertTrue(saved.validation.issues[0].accepted)
+        self.assertEqual(saved.header.gross_weight.value, 1240)  # unchanged
+        report = (self.output_dir / "validation_report.md").read_text()
+        self.assertIn("Accepted issues", report)
+        self.assertIn("EMF counts the pallets", report)
+
+    def test_a_mistake_in_corrections_changes_nothing(self):
+        from src.flow import OUTCOME_NEEDS_REVIEW
+
+        self.add_pdfs()
+        self.run_flow(FakeExtractor(conflict_shipment()))
+        fill_in(self.output_dir, {"invoice_total": "2500", "header.gross_weight": "1240"})
+        path = self.output_dir / "corrections.toml"
+        path.write_text(path.read_text().replace('"header.gross_weight"', '"header.weight"'))
+        state = self.run_flow(FakeExtractor(make_shipment()))
+        self.assertEqual(state.outcome, OUTCOME_NEEDS_REVIEW)
+        self.assertIn("header.weight", state.messages[0])
+        self.assertEqual(self.saved().review, [])
+        self.assertTrue(path.exists())
+
+    def saved(self) -> Shipment:
+        return Shipment.model_validate_json((self.output_dir / "shipment.json").read_text())
 
     def test_unreadable_email_json_stops(self):
         from src.flow import OUTCOME_UNREADABLE
@@ -273,6 +401,13 @@ class MainExtractTests(unittest.TestCase):
 
     def test_empty_folder_exits_4(self):
         self.assertEqual(self.run_main()[0], 4)
+
+    def test_lists_other_shipments_waiting_for_review(self):
+        waiting = self.root / "output" / "s0"
+        waiting.mkdir(parents=True)
+        (waiting / "corrections.toml").write_text("")
+        _, out, _ = self.run_main()
+        self.assertIn("other shipments waiting for review: s0", out)
 
 
 if __name__ == "__main__":
