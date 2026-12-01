@@ -199,6 +199,15 @@ class RelationTests(unittest.TestCase):
         candidate = {"label": "Carrier", "control_type": "Edit"}
         self.assertEqual(same_row_right_in_field_container(tree, candidate), [value])
 
+    def test_same_row_right_finds_a_label_that_is_a_direct_child_of_root(self):
+        # No intervening Group/Pane between root and the label itself: root's
+        # own children must be scanned too, not just its descendants'.
+        label = FakeCtrl("Carrier", "Text")
+        value = FakeCtrl("", "Edit")
+        tree = root(label, value)
+        candidate = {"label": "Carrier", "control_type": "Edit"}
+        self.assertEqual(same_row_right_in_field_container(tree, candidate), [value])
+
     def test_same_row_right_finds_an_edit_nested_in_a_wrapper_pane(self):
         # Candata's real layout: the label's next sibling is a wrapper Pane, and
         # the Edit is nested inside it, not a direct sibling of the label.

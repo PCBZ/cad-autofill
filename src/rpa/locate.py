@@ -124,7 +124,7 @@ def _next_sibling_after_label(root: View, candidate: dict) -> View | None:
     label_name = candidate["label"]
     label_type = candidate.get("label_type", "Text")
     found: list[View | None] = []
-    for ctrl in walk(root):
+    for ctrl in [root, *walk(root)]:
         siblings = list(ctrl.children())
         for i, child in enumerate(siblings):
             if child.control_type == label_type and child.name == label_name:
