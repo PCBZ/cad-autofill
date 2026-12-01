@@ -8,6 +8,7 @@ from src.rpa.safety import SafetyGuard, StopRun
 from src.rpa.text_fields import (
     FieldActions,
     FillError,
+    _chunk_keys,
     escape_for_type_keys,
     fill_header_fields,
     fill_text_field,
@@ -103,9 +104,30 @@ class EscapeTests(unittest.TestCase):
         self.assertEqual(escape_for_type_keys("A+B(C)"), "A{+}B{(}C{)}")
 
 
+class ChunkKeysTests(unittest.TestCase):
+    def test_never_splits_an_escape_token_across_chunks(self):
+        # "AAAAAAA{)}B" is 11 characters; a naive character-count chunk of 8
+        # would cut right after the opening brace.
+        escaped = escape_for_type_keys("AAAAAAA)B")
+        chunks = _chunk_keys(escaped, chunk_size=8)
+        self.assertEqual("".join(chunks), escaped)
+        for chunk in chunks:
+            self.assertEqual(chunk.count("{"), chunk.count("}"))
+
+    def test_plain_text_chunks_by_character_count(self):
+        self.assertEqual(
+            _chunk_keys("ABCDEFGHIJKLMNOP", chunk_size=4), ["ABCD", "EFGH", "IJKL", "MNOP"]
+        )
+
+
 class FormatValueTests(unittest.TestCase):
     def test_integer(self):
         self.assertEqual(format_value(20, "integer"), "20")
+
+    def test_integer_rounds_a_near_integer_float_instead_of_truncating(self):
+        # int(20.9999999) silently drops to 20; round() gives the right count.
+        self.assertEqual(format_value(20.9999999, "integer"), "21")
+        self.assertEqual(format_value(20.4, "integer"), "20")
 
     def test_decimal_default_two_places(self):
         self.assertEqual(format_value(1240, "decimal"), "1240.00")
