@@ -44,13 +44,18 @@ def _read_toml(path: Path) -> dict:
 
 def _wait_for_focus(guard: SafetyGuard, target_pid: int, timeout: float = 10) -> None:
     """The console running this command has focus when it starts, not Candata.
-    Poll instead of checking immediately, so there's time to click Candata up."""
+    Poll instead of checking immediately, so there's time to click Candata up.
+    Checks the stop signal every poll, same as SafetyGuard.wait_until, so Esc
+    aborts this wait immediately instead of only once it ends."""
+    guard.check()
     if guard._get_foreground_pid() == target_pid:
         return
     print(f"Click the Candata window to bring it to the front (waiting up to {timeout:g}s)...")
     deadline = time.perf_counter() + timeout
     while time.perf_counter() < deadline and guard._get_foreground_pid() != target_pid:
+        guard.check()
         time.sleep(0.2)
+    guard.check()
 
 
 def _check_focus_and_popups(guard: SafetyGuard, target_pid: int) -> None:
