@@ -105,76 +105,58 @@ def _classify(count: int, expected: int) -> str:
 RelationFn = Callable[[View, dict], list[View]]
 
 
-def _find_label(root: View, candidate: dict) -> list[View]:
-    return find_by_name_and_type(root, candidate["label"], candidate.get("label_type", "Text"))
+def _next_sibling_after_label(root: View, candidate: dict) -> View | None:
+    """The sibling immediately after the label, in its container's own child
+    order -- Candata lays out each field as a label immediately followed by its
+    value (an Edit directly, or a wrapper Pane around the real value control(s)).
+    Position in the list, not screen geometry: a row can hold two label/value
+    pairs side by side (e.g. Port and, further right, Port of Exit), and the
+    nearer-seeming one by coordinates is not necessarily this field's own: list
+    order is what Candata itself groups a label with its value by.
+
+    Requires exactly one label match anywhere under `root`, found together with
+    its container's children in the same pass (so this never depends on two
+    separate control objects, from two separate reads, meaning "the same
+    control" without a shared identity to compare). Returns None if that is not
+    the case, or if the label has no next sibling -- callers then report
+    "missing" rather than guessing.
+    """
+    label_name = candidate["label"]
+    label_type = candidate.get("label_type", "Text")
+    found: list[View | None] = []
+    for ctrl in walk(root):
+        siblings = list(ctrl.children())
+        for i, child in enumerate(siblings):
+            if child.control_type == label_type and child.name == label_name:
+                found.append(siblings[i + 1] if i + 1 < len(siblings) else None)
+    if len(found) != 1:
+        return None
+    return found[0]
 
 
-def _same_row(
-    a: tuple[int, int, int, int], b: tuple[int, int, int, int], tolerance: int = 5
-) -> bool:
-    a_mid = (a[1] + a[3]) / 2
-    b_mid = (b[1] + b[3]) / 2
-    return abs(a_mid - b_mid) <= tolerance
+def _matches_in(value: View, control_type: str) -> list[View]:
+    """`value` itself if it already has `control_type`, plus every matching
+    descendant -- covers both a label's value being the control directly, and
+    it being nested one or more levels inside a wrapper Pane."""
+    pool = [value, *walk(value)]
+    return [c for c in pool if c.control_type == control_type]
 
 
 def same_row_right_in_field_container(root: View, candidate: dict) -> list[View]:
-    """The label's container, same row, to the label's right (e.g. Carrier, Port,
-    Weight: a blank-named Edit beside a Text label). The label's sibling on that
-    side is a wrapper Pane, not the Edit itself, so this searches the whole
-    container by position, not just its direct children; the row/side filter on
-    every descendant's own rectangle keeps it from also matching other fields'
-    boxes elsewhere in a container shared by several fields (e.g. a section
-    Group)."""
-    labels = _find_label(root, candidate)
-    if len(labels) != 1:
+    """The label's value (e.g. Carrier, Port, Weight: a blank-named Edit beside
+    a Text label, usually nested in a wrapper Pane rather than the label's
+    direct sibling)."""
+    value = _next_sibling_after_label(root, candidate)
+    if value is None:
         return []
-    label = labels[0]
-    container = label.parent()
-    if container is None:
-        return []
-    label_rect = label.rectangle()
-    if label_rect is None:
-        return []
-    results = []
-    for ctrl in walk(container):
-        if ctrl is label or ctrl.control_type != candidate["control_type"]:
-            continue
-        rect = ctrl.rectangle()
-        if rect is not None and _same_row(label_rect, rect) and rect[0] > label_rect[0]:
-            results.append(ctrl)
-    return results
-
-
-def _value_pane(label: View) -> View | None:
-    """The one sibling, same row as `label`, to its right -- Candata's layout
-    wraps each field's value in a Pane next to its label, inside a Group often
-    shared by several fields (e.g. "Invoice Details", "Details"). Returns None
-    if there isn't exactly one such sibling, so a relation built on this never
-    guesses between candidates."""
-    container = label.parent()
-    if container is None:
-        return None
-    label_rect = label.rectangle()
-    if label_rect is None:
-        return None
-    candidates = []
-    for sibling in container.children():
-        if sibling is label:
-            continue
-        rect = sibling.rectangle()
-        if rect is not None and _same_row(label_rect, rect) and rect[0] > label_rect[0]:
-            candidates.append(sibling)
-    return candidates[0] if len(candidates) == 1 else None
+    return _matches_in(value, candidate["control_type"])
 
 
 def direct_edit_child_of_container_following_label(root: View, candidate: dict) -> list[View]:
     """A direct child of the label's value pane (e.g. packages: the quantity
     Edit directly in the "Count" field's value pane, not the nested
     packaging-code Edit beside it in the same pane)."""
-    labels = _find_label(root, candidate)
-    if len(labels) != 1:
-        return []
-    pane = _value_pane(labels[0])
+    pane = _next_sibling_after_label(root, candidate)
     if pane is None:
         return []
     return [c for c in pane.children() if c.control_type == candidate["control_type"]]
@@ -184,10 +166,7 @@ def nested_packaging_edit_in_count_container(root: View, candidate: dict) -> lis
     """An Edit nested inside one of the label's value pane's children (e.g.
     package_type: the packaging-code Edit nested beside the quantity Edit, in
     the same "Count" field's value pane)."""
-    labels = _find_label(root, candidate)
-    if len(labels) != 1:
-        return []
-    pane = _value_pane(labels[0])
+    pane = _next_sibling_after_label(root, candidate)
     if pane is None:
         return []
     results = []
@@ -198,42 +177,21 @@ def nested_packaging_edit_in_count_container(root: View, candidate: dict) -> lis
 
 def edit_in_container_following_label(root: View, candidate: dict) -> list[View]:
     """Any Edit inside the label's value pane, at an unknown depth (e.g.
-    currency: an unnamed Edit beside the Currency label). Scoped to just that
-    field's value pane, not the whole Group several fields share, so it is not
-    confused by other fields' Edits in the same Group."""
-    labels = _find_label(root, candidate)
-    if len(labels) != 1:
-        return []
-    pane = _value_pane(labels[0])
+    currency: an unnamed Edit beside the Currency label)."""
+    pane = _next_sibling_after_label(root, candidate)
     if pane is None:
         return []
-    return [c for c in walk(pane) if c.control_type == candidate["control_type"]]
+    return _matches_in(pane, candidate["control_type"])
 
 
 def date_and_time_in_labeled_container(root: View, candidate: dict) -> list[View]:
-    """The two controls (date and time) in the label's container, same row (e.g.
-    ETA Date: adjacent date and time inputs, nested in a wrapper Pane rather than
-    direct siblings of the label); exactly two are expected. The row filter keeps
-    this from also matching other date fields' boxes in a container shared by
-    several of them (e.g. a "Dates" section Group)."""
-    labels = _find_label(root, candidate)
-    if len(labels) != 1:
+    """The two controls (date and time) in the label's value (e.g. ETA Date:
+    adjacent date and time inputs, nested in a wrapper Pane); exactly two are
+    expected."""
+    value = _next_sibling_after_label(root, candidate)
+    if value is None:
         return []
-    label = labels[0]
-    container = label.parent()
-    if container is None:
-        return []
-    label_rect = label.rectangle()
-    if label_rect is None:
-        return []
-    return [
-        c
-        for c in walk(container)
-        if c is not label
-        and c.control_type == candidate["control_type"]
-        and c.rectangle() is not None
-        and _same_row(label_rect, c.rectangle())
-    ]
+    return _matches_in(value, candidate["control_type"])
 
 
 RELATIONS: dict[str, RelationFn] = {
