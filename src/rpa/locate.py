@@ -105,94 +105,93 @@ def _classify(count: int, expected: int) -> str:
 RelationFn = Callable[[View, dict], list[View]]
 
 
-def _find_label(root: View, candidate: dict) -> list[View]:
-    return find_by_name_and_type(root, candidate["label"], candidate.get("label_type", "Text"))
+def _next_sibling_after_label(root: View, candidate: dict) -> View | None:
+    """The sibling immediately after the label, in its container's own child
+    order -- Candata lays out each field as a label immediately followed by its
+    value (an Edit directly, or a wrapper Pane around the real value control(s)).
+    Position in the list, not screen geometry: a row can hold two label/value
+    pairs side by side (e.g. Port and, further right, Port of Exit), and the
+    nearer-seeming one by coordinates is not necessarily this field's own: list
+    order is what Candata itself groups a label with its value by.
+
+    Requires exactly one label match anywhere under `root`, found together with
+    its container's children in the same pass (so this never depends on two
+    separate control objects, from two separate reads, meaning "the same
+    control" without a shared identity to compare). Returns None if that is not
+    the case, or if the label has no next sibling -- callers then report
+    "missing" rather than guessing.
+    """
+    label_name = candidate["label"]
+    label_type = candidate.get("label_type", "Text")
+    found: list[View | None] = []
+    for ctrl in [root, *walk(root)]:
+        siblings = list(ctrl.children())
+        for i, child in enumerate(siblings):
+            if child.control_type == label_type and child.name == label_name:
+                found.append(siblings[i + 1] if i + 1 < len(siblings) else None)
+    if len(found) != 1:
+        return None
+    return found[0]
 
 
-def _same_row(
-    a: tuple[int, int, int, int], b: tuple[int, int, int, int], tolerance: int = 5
-) -> bool:
-    a_mid = (a[1] + a[3]) / 2
-    b_mid = (b[1] + b[3]) / 2
-    return abs(a_mid - b_mid) <= tolerance
+def _matches_in(value: View, control_type: str) -> list[View]:
+    """`value` itself if it already has `control_type`, plus every matching
+    descendant -- covers both a label's value being the control directly, and
+    it being nested one or more levels inside a wrapper Pane."""
+    pool = [value, *walk(value)]
+    return [c for c in pool if c.control_type == control_type]
 
 
 def same_row_right_in_field_container(root: View, candidate: dict) -> list[View]:
-    """The label's container, same row, to the label's right (e.g. Carrier, Port,
-    Weight: a blank-named Edit beside a Text label)."""
-    labels = _find_label(root, candidate)
-    if len(labels) != 1:
+    """The label's value (e.g. Carrier, Port, Weight: a blank-named Edit beside
+    a Text label, usually nested in a wrapper Pane rather than the label's
+    direct sibling)."""
+    value = _next_sibling_after_label(root, candidate)
+    if value is None:
         return []
-    label = labels[0]
-    container = label.parent()
-    if container is None:
-        return []
-    label_rect = label.rectangle()
-    if label_rect is None:
-        return []
-    results = []
-    for child in container.children():
-        if child is label or child.control_type != candidate["control_type"]:
-            continue
-        rect = child.rectangle()
-        if rect is not None and _same_row(label_rect, rect) and rect[0] > label_rect[0]:
-            results.append(child)
-    return results
+    return _matches_in(value, candidate["control_type"])
 
 
 def direct_edit_child_of_container_following_label(root: View, candidate: dict) -> list[View]:
-    """A direct child of the label's container (e.g. packages: the quantity Edit
-    directly in the "Count" container, not the nested packaging-code Edit)."""
-    labels = _find_label(root, candidate)
-    if len(labels) != 1:
+    """A direct child of the label's value pane (e.g. packages: the quantity
+    Edit directly in the "Count" field's value pane, not the nested
+    packaging-code Edit beside it in the same pane)."""
+    pane = _next_sibling_after_label(root, candidate)
+    if pane is None:
         return []
-    container = labels[0].parent()
-    if container is None:
-        return []
-    return [c for c in container.children() if c.control_type == candidate["control_type"]]
+    return [c for c in pane.children() if c.control_type == candidate["control_type"]]
 
 
 def nested_packaging_edit_in_count_container(root: View, candidate: dict) -> list[View]:
-    """An Edit nested inside one of the label's container's children (e.g.
-    package_type: the packaging-code Edit nested beside the quantity Edit)."""
-    labels = _find_label(root, candidate)
-    if len(labels) != 1:
-        return []
-    container = labels[0].parent()
-    if container is None:
+    """An Edit nested inside one of the label's value pane's children (e.g.
+    package_type: the packaging-code Edit nested beside the quantity Edit, in
+    the same "Count" field's value pane)."""
+    pane = _next_sibling_after_label(root, candidate)
+    if pane is None:
         return []
     results = []
-    for direct_child in container.children():
+    for direct_child in pane.children():
         results.extend(c for c in walk(direct_child) if c.control_type == candidate["control_type"])
     return results
 
 
 def edit_in_container_following_label(root: View, candidate: dict) -> list[View]:
-    """Any Edit anywhere inside the label's container (e.g. currency: an unnamed
-    Edit beside the Currency label, at an unknown depth)."""
-    labels = _find_label(root, candidate)
-    if len(labels) != 1:
+    """Any Edit inside the label's value pane, at an unknown depth (e.g.
+    currency: an unnamed Edit beside the Currency label)."""
+    pane = _next_sibling_after_label(root, candidate)
+    if pane is None:
         return []
-    container = labels[0].parent()
-    if container is None:
-        return []
-    return [c for c in walk(container) if c.control_type == candidate["control_type"]]
+    return _matches_in(pane, candidate["control_type"])
 
 
 def date_and_time_in_labeled_container(root: View, candidate: dict) -> list[View]:
-    """The two controls (date and time) directly in the label's container (e.g.
-    ETA Date: adjacent date and time inputs); exactly two are expected."""
-    labels = _find_label(root, candidate)
-    if len(labels) != 1:
+    """The two controls (date and time) in the label's value (e.g. ETA Date:
+    adjacent date and time inputs, nested in a wrapper Pane); exactly two are
+    expected."""
+    value = _next_sibling_after_label(root, candidate)
+    if value is None:
         return []
-    container = labels[0].parent()
-    if container is None:
-        return []
-    return [
-        c
-        for c in container.children()
-        if c is not labels[0] and c.control_type == candidate["control_type"]
-    ]
+    return _matches_in(value, candidate["control_type"])
 
 
 RELATIONS: dict[str, RelationFn] = {
@@ -220,17 +219,31 @@ class FieldResult:
     detail: str  # locator/relation used, or the reason; never a field's value
 
 
+def _match_field(root: View, field: dict) -> tuple[list[View], int, str]:
+    """The matched control(s) for a `locator` or `candidate` field (not
+    `targets`, which is a compound result `check_field` builds itself): the
+    matches, how many are expected on success, and a description of the
+    locator/relation used, for `FieldResult.detail` and error messages."""
+    if "locator" in field:
+        loc = field["locator"]
+        matches = find_by_name_and_type(root, loc["title"], loc["control_type"])
+        detail = f"locator title={loc['title']!r} control_type={loc['control_type']!r}"
+        return matches, 1, detail
+
+    candidate = field["candidate"]
+    relation = candidate.get("relation")
+    detail = f"candidate label={candidate.get('label')!r} relation={relation!r}"
+    fn = RELATIONS.get(relation)
+    if fn is None:
+        return [], -1, detail  # -1: no expected count applies; caller reports unknown_relation
+    return fn(root, candidate), _RELATION_EXPECTED_COUNT.get(relation, 1), detail
+
+
 def check_field(root: View, name: str, field: dict, screen: str) -> FieldResult:
     """Resolve one field's control(s) under `root`. Never raises on a missing or
     ambiguous field: that is a `FieldResult`, not an error (see `self_check`)."""
     if field.get("strategy") == "deferred":
         return FieldResult(name, screen, "skipped", "deferred: not needed for now")
-
-    if "locator" in field:
-        loc = field["locator"]
-        matches = find_by_name_and_type(root, loc["title"], loc["control_type"])
-        detail = f"locator title={loc['title']!r} control_type={loc['control_type']!r}"
-        return FieldResult(name, screen, _classify(len(matches), 1), detail)
 
     if "targets" in field:
         parts = []
@@ -246,19 +259,33 @@ def check_field(root: View, name: str, field: dict, screen: str) -> FieldResult:
         detail = "; ".join(f"{part}: {status}" for part, status in parts)
         return FieldResult(name, screen, overall, detail)
 
-    if "candidate" in field:
-        candidate = field["candidate"]
-        relation = candidate.get("relation")
-        fn = RELATIONS.get(relation)
-        detail = f"candidate label={candidate.get('label')!r} relation={relation!r}"
-        if fn is None:
+    if "locator" in field or "candidate" in field:
+        matches, expected, detail = _match_field(root, field)
+        if expected < 0:
             return FieldResult(name, screen, "unknown_relation", detail)
-        matches = fn(root, candidate)
-        expected = _RELATION_EXPECTED_COUNT.get(relation, 1)
         return FieldResult(name, screen, _classify(len(matches), expected), detail)
 
     # load_config already rejects a non-deferred field with none of these.
     raise ConfigError(f"field {name!r} has neither locator, candidate nor targets")
+
+
+def resolve_control(root: View, name: str, field: dict) -> View:
+    """The single control for a `locator` or `candidate` field expected to
+    resolve to exactly one control (not `targets`, several controls; not a
+    `date_and_time`-style relation expecting two -- callers needing those
+    build their own handling). Raises `FieldCheckError`, naming why, if it is
+    not exactly one -- the same way `self_check` reports a whole screen.
+    """
+    if "targets" in field:
+        raise FieldCheckError(f"{name}: has multiple targets, not a single control")
+    matches, expected, detail = _match_field(root, field)
+    if expected != 1:
+        raise FieldCheckError(f"{name}: its relation expects {expected} control(s), not one")
+    if len(matches) != 1:
+        raise FieldCheckError(
+            f"{name}: {_classify(len(matches), 1)} ({detail}); has Candata changed?"
+        )
+    return matches[0]
 
 
 def check_screen(root: View, config: dict, screen: str) -> list[FieldResult]:

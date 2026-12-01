@@ -18,6 +18,7 @@ from src.rpa.locate import (
     find_by_name_and_type,
     load_config,
     nested_packaging_edit_in_count_container,
+    resolve_control,
     same_row_right_in_field_container,
     self_check,
 )
@@ -116,6 +117,49 @@ class CheckFieldLocatorTests(unittest.TestCase):
         check_field(root(), "bl_number", self.field(), "header")
 
 
+class ResolveControlTests(unittest.TestCase):
+    def test_returns_the_single_control(self):
+        control = FakeCtrl("Bill of Lading", "Edit")
+        tree = root(control)
+        field = {"locator": {"title": "Bill of Lading", "control_type": "Edit"}}
+        self.assertIs(resolve_control(tree, "bl_number", field), control)
+
+    def test_raises_when_missing(self):
+        field = {"locator": {"title": "Bill of Lading", "control_type": "Edit"}}
+        with self.assertRaises(FieldCheckError):
+            resolve_control(root(), "bl_number", field)
+
+    def test_raises_when_ambiguous(self):
+        tree = root(FakeCtrl("Bill of Lading", "Edit"), FakeCtrl("Bill of Lading", "Edit"))
+        field = {"locator": {"title": "Bill of Lading", "control_type": "Edit"}}
+        with self.assertRaises(FieldCheckError):
+            resolve_control(tree, "bl_number", field)
+
+    def test_raises_for_targets(self):
+        field = {
+            "targets": [
+                {"part": "vessel", "title": "Vessel", "control_type": "Edit"},
+                {"part": "voyage", "title": "Voyage Number", "control_type": "Edit"},
+            ]
+        }
+        with self.assertRaises(FieldCheckError):
+            resolve_control(root(), "vessel_voyage", field)
+
+    def test_raises_for_a_relation_expecting_two(self):
+        label = FakeCtrl("ETA Date", "Text")
+        value_pane = FakeCtrl(children=[FakeCtrl("", "Edit"), FakeCtrl("", "Edit")])
+        tree = root(FakeCtrl(children=[label, value_pane]))
+        field = {
+            "candidate": {
+                "label": "ETA Date",
+                "control_type": "Edit",
+                "relation": "date_and_time_in_labeled_container",
+            }
+        }
+        with self.assertRaises(FieldCheckError):
+            resolve_control(tree, "eta", field)
+
+
 class TargetsTests(unittest.TestCase):
     def field(self):
         return {
@@ -148,32 +192,72 @@ class TargetsTests(unittest.TestCase):
 
 
 class RelationTests(unittest.TestCase):
-    def test_same_row_right_in_field_container(self):
-        label = FakeCtrl("Carrier", "Text", rect=(0, 0, 50, 20))
-        value = FakeCtrl("", "Edit", rect=(60, 0, 150, 20))  # same row, to the right
+    def test_same_row_right_finds_the_labels_direct_sibling(self):
+        label = FakeCtrl("Carrier", "Text")
+        value = FakeCtrl("", "Edit")  # the next sibling after the label
         tree = root(FakeCtrl(children=[label, value]))
         candidate = {"label": "Carrier", "control_type": "Edit"}
         self.assertEqual(same_row_right_in_field_container(tree, candidate), [value])
 
-    def test_same_row_right_rejects_a_control_to_the_left(self):
-        label = FakeCtrl("Carrier", "Text", rect=(60, 0, 150, 20))
-        decoy = FakeCtrl("", "Edit", rect=(0, 0, 50, 20))  # same row, but to the LEFT
-        tree = root(FakeCtrl(children=[label, decoy]))
+    def test_same_row_right_finds_a_label_that_is_a_direct_child_of_root(self):
+        # No intervening Group/Pane between root and the label itself: root's
+        # own children must be scanned too, not just its descendants'.
+        label = FakeCtrl("Carrier", "Text")
+        value = FakeCtrl("", "Edit")
+        tree = root(label, value)
+        candidate = {"label": "Carrier", "control_type": "Edit"}
+        self.assertEqual(same_row_right_in_field_container(tree, candidate), [value])
+
+    def test_same_row_right_finds_an_edit_nested_in_a_wrapper_pane(self):
+        # Candata's real layout: the label's next sibling is a wrapper Pane, and
+        # the Edit is nested inside it, not a direct sibling of the label.
+        label = FakeCtrl("Weight", "Text")
+        value = FakeCtrl("", "Edit")
+        wrapper_pane = FakeCtrl("", "Pane", children=[value])
+        tree = root(FakeCtrl(children=[label, wrapper_pane]))
+        candidate = {"label": "Weight", "control_type": "Edit"}
+        self.assertEqual(same_row_right_in_field_container(tree, candidate), [value])
+
+    def test_same_row_right_ignores_an_adjacent_fields_pane_in_a_shared_container(self):
+        # The real bug this guards against: Port and Port of Exit sit on the
+        # same row of one shared "Details" Group, each as its own label
+        # immediately followed by its own value pane. A row/geometry-based
+        # match picked up both fields' panes as "same row, to the right" of
+        # Port, and reported it ambiguous; list order does not have that
+        # problem, since each label's OWN next sibling is unambiguous.
+        port_label = FakeCtrl("Port", "Text")
+        port_value = FakeCtrl("", "Edit")
+        port_of_exit_label = FakeCtrl("Port of Exit", "Text")
+        port_of_exit_value = FakeCtrl("", "Edit")
+        details = FakeCtrl(
+            children=[port_label, port_value, port_of_exit_label, port_of_exit_value]
+        )
+        tree = root(details)
+        candidate = {"label": "Port", "control_type": "Edit"}
+        self.assertEqual(same_row_right_in_field_container(tree, candidate), [port_value])
+
+    def test_same_row_right_with_no_next_sibling_is_missing(self):
+        label = FakeCtrl("Carrier", "Text")
+        tree = root(FakeCtrl(children=[label]))
         candidate = {"label": "Carrier", "control_type": "Edit"}
         self.assertEqual(same_row_right_in_field_container(tree, candidate), [])
 
-    def test_same_row_right_rejects_a_control_on_a_different_row(self):
-        label = FakeCtrl("Carrier", "Text", rect=(0, 0, 50, 20))
-        other_row = FakeCtrl("", "Edit", rect=(60, 100, 150, 120))
-        tree = root(FakeCtrl(children=[label, other_row]))
+    def test_ambiguous_label_resolves_no_candidate(self):
+        # Two "Carrier" labels: the relation can't pick one, so it finds nothing
+        # rather than guessing.
+        tree = root(FakeCtrl("Carrier", "Text"), FakeCtrl("Carrier", "Text"))
         candidate = {"label": "Carrier", "control_type": "Edit"}
         self.assertEqual(same_row_right_in_field_container(tree, candidate), [])
 
     def test_direct_edit_child_of_container_following_label(self):
+        # Candata's real layout: the quantity Edit and the nested packaging-code
+        # Edit are both inside the "Count" field's own value pane (the label's
+        # next sibling), not siblings of the label itself.
         label = FakeCtrl("Count", "Text")
         direct_edit = FakeCtrl("3", "Edit")
         nested_container = FakeCtrl(children=[FakeCtrl("CT", "Edit")])
-        container = FakeCtrl(children=[label, direct_edit, nested_container])
+        value_pane = FakeCtrl(children=[direct_edit, nested_container])
+        container = FakeCtrl(children=[label, value_pane])
         tree = root(container)
         candidate = {"label": "Count", "control_type": "Edit"}
         self.assertEqual(
@@ -185,25 +269,61 @@ class RelationTests(unittest.TestCase):
         direct_edit = FakeCtrl("3", "Edit")
         nested_edit = FakeCtrl("CT", "Edit")
         nested_container = FakeCtrl(children=[nested_edit])
-        container = FakeCtrl(children=[label, direct_edit, nested_container])
+        value_pane = FakeCtrl(children=[direct_edit, nested_container])
+        container = FakeCtrl(children=[label, value_pane])
         tree = root(container)
         candidate = {"label": "Count", "control_type": "Edit"}
         self.assertEqual(nested_packaging_edit_in_count_container(tree, candidate), [nested_edit])
 
     def test_edit_in_container_following_label(self):
         label = FakeCtrl("Currency", "Text")
-        wrapper = FakeCtrl(children=[FakeCtrl("", "Edit")])
-        container = FakeCtrl(children=[label, wrapper])
+        inner_edit = FakeCtrl("", "Edit")
+        wrapper = FakeCtrl(children=[inner_edit])
+        value_pane = FakeCtrl(children=[wrapper])
+        container = FakeCtrl(children=[label, value_pane])
         tree = root(container)
         candidate = {"label": "Currency", "control_type": "Edit"}
         found = edit_in_container_following_label(tree, candidate)
         self.assertEqual([c.control_type for c in found], ["Edit"])
 
+    def test_edit_in_container_following_label_ignores_an_adjacent_fields_pane(self):
+        # Currency's real bug: its label's parent ("Invoice Details") is a big
+        # Group several fields share. Scoping to only the label's own next
+        # sibling (not the whole Group) keeps this from also matching another
+        # field's Edit elsewhere in that Group.
+        label = FakeCtrl("Currency", "Text")
+        value_pane = FakeCtrl(children=[FakeCtrl("", "Edit")])
+        other_label = FakeCtrl("Place", "Text")
+        other_pane = FakeCtrl(children=[FakeCtrl("", "Edit")])
+        group = FakeCtrl(children=[label, value_pane, other_label, other_pane])
+        tree = root(group)
+        candidate = {"label": "Currency", "control_type": "Edit"}
+        found = edit_in_container_following_label(tree, candidate)
+        self.assertEqual(len(found), 1)
+
     def test_date_and_time_in_labeled_container_wants_exactly_two(self):
         label = FakeCtrl("ETA Date", "Text")
         date_box = FakeCtrl("", "Edit")
         time_box = FakeCtrl("", "Edit")
-        container = FakeCtrl(children=[label, date_box, time_box])
+        value_pane = FakeCtrl(children=[date_box, time_box])
+        container = FakeCtrl(children=[label, value_pane])
+        tree = root(container)
+        candidate = {"label": "ETA Date", "control_type": "Edit"}
+        self.assertEqual(
+            set(date_and_time_in_labeled_container(tree, candidate)), {date_box, time_box}
+        )
+
+    def test_date_and_time_ignores_an_adjacent_date_fields_pane(self):
+        # ETA Date's real bug: its label's parent ("Dates") holds several date
+        # fields in a row each. Scoping to only ETA Date's own next sibling
+        # keeps this from also matching Direct Shipment Date's boxes.
+        other_label = FakeCtrl("Direct Shipment Date", "Text")
+        other_pane = FakeCtrl(children=[FakeCtrl("", "Edit")])
+        label = FakeCtrl("ETA Date", "Text")
+        date_box = FakeCtrl("", "Edit")
+        time_box = FakeCtrl("", "Edit")
+        value_pane = FakeCtrl(children=[date_box, time_box])
+        container = FakeCtrl(children=[other_label, other_pane, label, value_pane])
         tree = root(container)
         candidate = {"label": "ETA Date", "control_type": "Edit"}
         self.assertEqual(
@@ -213,7 +333,8 @@ class RelationTests(unittest.TestCase):
     def test_date_and_time_with_only_one_box_is_missing(self):
         label = FakeCtrl("ETA Date", "Text")
         date_box = FakeCtrl("", "Edit")
-        container = FakeCtrl(children=[label, date_box])
+        value_pane = FakeCtrl(children=[date_box])
+        container = FakeCtrl(children=[label, value_pane])
         field = {
             "screen": "header",
             "candidate": {
@@ -224,13 +345,6 @@ class RelationTests(unittest.TestCase):
         }
         result = check_field(root(container), "eta", field, "header")
         self.assertEqual(result.status, "missing")
-
-    def test_ambiguous_label_resolves_no_candidate(self):
-        # Two "Carrier" labels: the relation can't pick one, so it finds nothing
-        # rather than guessing.
-        tree = root(FakeCtrl("Carrier", "Text"), FakeCtrl("Carrier", "Text"))
-        candidate = {"label": "Carrier", "control_type": "Edit"}
-        self.assertEqual(same_row_right_in_field_container(tree, candidate), [])
 
 
 class CheckScreenTests(unittest.TestCase):
