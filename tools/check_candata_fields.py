@@ -29,7 +29,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from src.rpa.locate import ConfigError, PywinautoView, check_screen, load_config
+from src.rpa.locate import ConfigError, PywinautoView, check_screen, load_config, walk
 from src.rpa.safety import SafetyGuard, StopRun
 from tools.scan_candata_controls import enumerate_windows, pick_target, print_candidates
 
@@ -83,12 +83,46 @@ def _check_focus_and_popups(guard: SafetyGuard, target_pid: int) -> None:
     )
 
 
+def _inspect(root, label: str) -> None:
+    """Print the control-tree neighborhood around every control named `label`:
+    its type and position, its parent, and its parent's other children. Prints
+    no values -- only names, control types and positions -- for debugging why
+    a relation function did not find what it expected."""
+    matches = [c for c in walk(root) if c.name == label]
+    if not matches:
+        print(f"No control named {label!r} found under the target window.")
+        return
+    for i, ctrl in enumerate(matches, 1):
+        print(f"\nMatch {i}: control_type={ctrl.control_type!r} rect={ctrl.rectangle()}")
+        parent = ctrl.parent()
+        if parent is None:
+            print("  (no parent)")
+            continue
+        print(
+            f"  parent: control_type={parent.control_type!r} name={parent.name!r} "
+            f"rect={parent.rectangle()}"
+        )
+        for sib in parent.children():
+            marker = "  <-- this label" if sib is ctrl else ""
+            print(
+                f"    child: control_type={sib.control_type!r} name={sib.name!r} "
+                f"rect={sib.rectangle()}{marker}"
+            )
+
+
 def parse_args(argv=None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     p.add_argument(
-        "--screen", required=True, choices=("header", "cci"), help="which screen to check"
+        "--screen", choices=("header", "cci"), default=None, help="which screen to check"
+    )
+    p.add_argument(
+        "--inspect",
+        metavar="LABEL",
+        default=None,
+        help="print the control-tree neighborhood around every control named LABEL "
+        "(e.g. 'Weight'), instead of checking fields; prints no values",
     )
     p.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="path to header_fields.toml")
     p.add_argument("--settings", type=Path, default=DEFAULT_SETTINGS, help="path to settings.toml")
@@ -105,7 +139,10 @@ def parse_args(argv=None) -> argparse.Namespace:
         type=lambda s: int(s, 0),
         help="exact window handle (decimal or 0x hex)",
     )
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if not args.inspect and args.screen is None:
+        p.error("--screen is required unless --inspect is given")
+    return args
 
 
 def main(argv=None) -> int:
@@ -158,6 +195,9 @@ def main(argv=None) -> int:
             _check_focus_and_popups(guard, target.pid)
 
             root = PywinautoView(wrapper)
+            if args.inspect:
+                _inspect(root, args.inspect)
+                return 0
             results = check_screen(root, config, args.screen)
     except StopRun as exc:
         print(f"Stopped: {exc}")

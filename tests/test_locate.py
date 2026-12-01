@@ -169,6 +169,28 @@ class RelationTests(unittest.TestCase):
         candidate = {"label": "Carrier", "control_type": "Edit"}
         self.assertEqual(same_row_right_in_field_container(tree, candidate), [])
 
+    def test_same_row_right_finds_an_edit_nested_in_a_wrapper_pane(self):
+        # Candata's real layout: the label's same-row sibling is a wrapper Pane,
+        # and the Edit is nested inside it, not a direct sibling of the label.
+        label = FakeCtrl("Weight", "Text", rect=(0, 0, 50, 20))
+        value = FakeCtrl("", "Edit", rect=(70, 0, 150, 20))
+        wrapper_pane = FakeCtrl("", "Pane", children=[value], rect=(60, 0, 150, 20))
+        tree = root(FakeCtrl(children=[label, wrapper_pane]))
+        candidate = {"label": "Weight", "control_type": "Edit"}
+        self.assertEqual(same_row_right_in_field_container(tree, candidate), [value])
+
+    def test_same_row_right_ignores_another_fields_box_in_a_shared_container(self):
+        # One big container (e.g. a section Group) holding several label/value
+        # pairs: only the matching row's Edit should come back.
+        label = FakeCtrl("Carrier", "Text", rect=(0, 100, 50, 120))
+        value = FakeCtrl("", "Edit", rect=(60, 100, 150, 120))
+        other_label = FakeCtrl("Rater", "Text", rect=(0, 200, 50, 220))
+        other_value = FakeCtrl("", "Edit", rect=(60, 200, 150, 220))
+        section = FakeCtrl(children=[label, value, other_label, other_value])
+        tree = root(section)
+        candidate = {"label": "Carrier", "control_type": "Edit"}
+        self.assertEqual(same_row_right_in_field_container(tree, candidate), [value])
+
     def test_direct_edit_child_of_container_following_label(self):
         label = FakeCtrl("Count", "Text")
         direct_edit = FakeCtrl("3", "Edit")
@@ -200,19 +222,32 @@ class RelationTests(unittest.TestCase):
         self.assertEqual([c.control_type for c in found], ["Edit"])
 
     def test_date_and_time_in_labeled_container_wants_exactly_two(self):
-        label = FakeCtrl("ETA Date", "Text")
-        date_box = FakeCtrl("", "Edit")
-        time_box = FakeCtrl("", "Edit")
-        container = FakeCtrl(children=[label, date_box, time_box])
+        # Nested a level deeper (in wrapper Panes), not direct siblings of the
+        # label, matching Candata's real layout.
+        label = FakeCtrl("ETA Date", "Text", rect=(0, 0, 50, 20))
+        date_box = FakeCtrl("", "Edit", rect=(60, 0, 100, 20))
+        time_box = FakeCtrl("", "Edit", rect=(110, 0, 150, 20))
+        date_pane = FakeCtrl(children=[date_box])
+        time_pane = FakeCtrl(children=[time_box])
+        container = FakeCtrl(children=[label, date_pane, time_pane])
         tree = root(container)
         candidate = {"label": "ETA Date", "control_type": "Edit"}
         self.assertEqual(
             set(date_and_time_in_labeled_container(tree, candidate)), {date_box, time_box}
         )
 
+    def test_date_and_time_ignores_a_different_rows_boxes(self):
+        label = FakeCtrl("ETA Date", "Text", rect=(0, 0, 50, 20))
+        same_row = FakeCtrl("", "Edit", rect=(60, 0, 100, 20))
+        other_row = FakeCtrl("", "Edit", rect=(60, 100, 100, 120))
+        container = FakeCtrl(children=[label, same_row, other_row])
+        tree = root(container)
+        candidate = {"label": "ETA Date", "control_type": "Edit"}
+        self.assertEqual(date_and_time_in_labeled_container(tree, candidate), [same_row])
+
     def test_date_and_time_with_only_one_box_is_missing(self):
-        label = FakeCtrl("ETA Date", "Text")
-        date_box = FakeCtrl("", "Edit")
+        label = FakeCtrl("ETA Date", "Text", rect=(0, 0, 50, 20))
+        date_box = FakeCtrl("", "Edit", rect=(60, 0, 100, 20))
         container = FakeCtrl(children=[label, date_box])
         field = {
             "screen": "header",

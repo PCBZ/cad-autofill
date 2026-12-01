@@ -119,7 +119,12 @@ def _same_row(
 
 def same_row_right_in_field_container(root: View, candidate: dict) -> list[View]:
     """The label's container, same row, to the label's right (e.g. Carrier, Port,
-    Weight: a blank-named Edit beside a Text label)."""
+    Weight: a blank-named Edit beside a Text label). The label's sibling on that
+    side is a wrapper Pane, not the Edit itself, so this searches the whole
+    container by position, not just its direct children; the row/side filter on
+    every descendant's own rectangle keeps it from also matching other fields'
+    boxes elsewhere in a container shared by several fields (e.g. a section
+    Group)."""
     labels = _find_label(root, candidate)
     if len(labels) != 1:
         return []
@@ -131,12 +136,12 @@ def same_row_right_in_field_container(root: View, candidate: dict) -> list[View]
     if label_rect is None:
         return []
     results = []
-    for child in container.children():
-        if child is label or child.control_type != candidate["control_type"]:
+    for ctrl in walk(container):
+        if ctrl is label or ctrl.control_type != candidate["control_type"]:
             continue
-        rect = child.rectangle()
+        rect = ctrl.rectangle()
         if rect is not None and _same_row(label_rect, rect) and rect[0] > label_rect[0]:
-            results.append(child)
+            results.append(ctrl)
     return results
 
 
@@ -180,18 +185,28 @@ def edit_in_container_following_label(root: View, candidate: dict) -> list[View]
 
 
 def date_and_time_in_labeled_container(root: View, candidate: dict) -> list[View]:
-    """The two controls (date and time) directly in the label's container (e.g.
-    ETA Date: adjacent date and time inputs); exactly two are expected."""
+    """The two controls (date and time) in the label's container, same row (e.g.
+    ETA Date: adjacent date and time inputs, nested in a wrapper Pane rather than
+    direct siblings of the label); exactly two are expected. The row filter keeps
+    this from also matching other date fields' boxes in a container shared by
+    several of them (e.g. a "Dates" section Group)."""
     labels = _find_label(root, candidate)
     if len(labels) != 1:
         return []
-    container = labels[0].parent()
+    label = labels[0]
+    container = label.parent()
     if container is None:
+        return []
+    label_rect = label.rectangle()
+    if label_rect is None:
         return []
     return [
         c
-        for c in container.children()
-        if c is not labels[0] and c.control_type == candidate["control_type"]
+        for c in walk(container)
+        if c is not label
+        and c.control_type == candidate["control_type"]
+        and c.rectangle() is not None
+        and _same_row(label_rect, c.rectangle())
     ]
 
 
