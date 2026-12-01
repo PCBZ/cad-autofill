@@ -18,6 +18,7 @@ from src.rpa.locate import (
     find_by_name_and_type,
     load_config,
     nested_packaging_edit_in_count_container,
+    resolve_control,
     same_row_right_in_field_container,
     self_check,
 )
@@ -114,6 +115,49 @@ class CheckFieldLocatorTests(unittest.TestCase):
         # check_field reports; it never raises for an ordinary missing/ambiguous
         # field (only self_check raises, and only after collecting every field).
         check_field(root(), "bl_number", self.field(), "header")
+
+
+class ResolveControlTests(unittest.TestCase):
+    def test_returns_the_single_control(self):
+        control = FakeCtrl("Bill of Lading", "Edit")
+        tree = root(control)
+        field = {"locator": {"title": "Bill of Lading", "control_type": "Edit"}}
+        self.assertIs(resolve_control(tree, "bl_number", field), control)
+
+    def test_raises_when_missing(self):
+        field = {"locator": {"title": "Bill of Lading", "control_type": "Edit"}}
+        with self.assertRaises(FieldCheckError):
+            resolve_control(root(), "bl_number", field)
+
+    def test_raises_when_ambiguous(self):
+        tree = root(FakeCtrl("Bill of Lading", "Edit"), FakeCtrl("Bill of Lading", "Edit"))
+        field = {"locator": {"title": "Bill of Lading", "control_type": "Edit"}}
+        with self.assertRaises(FieldCheckError):
+            resolve_control(tree, "bl_number", field)
+
+    def test_raises_for_targets(self):
+        field = {
+            "targets": [
+                {"part": "vessel", "title": "Vessel", "control_type": "Edit"},
+                {"part": "voyage", "title": "Voyage Number", "control_type": "Edit"},
+            ]
+        }
+        with self.assertRaises(FieldCheckError):
+            resolve_control(root(), "vessel_voyage", field)
+
+    def test_raises_for_a_relation_expecting_two(self):
+        label = FakeCtrl("ETA Date", "Text")
+        value_pane = FakeCtrl(children=[FakeCtrl("", "Edit"), FakeCtrl("", "Edit")])
+        tree = root(FakeCtrl(children=[label, value_pane]))
+        field = {
+            "candidate": {
+                "label": "ETA Date",
+                "control_type": "Edit",
+                "relation": "date_and_time_in_labeled_container",
+            }
+        }
+        with self.assertRaises(FieldCheckError):
+            resolve_control(tree, "eta", field)
 
 
 class TargetsTests(unittest.TestCase):

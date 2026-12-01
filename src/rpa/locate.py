@@ -219,17 +219,31 @@ class FieldResult:
     detail: str  # locator/relation used, or the reason; never a field's value
 
 
+def _match_field(root: View, field: dict) -> tuple[list[View], int, str]:
+    """The matched control(s) for a `locator` or `candidate` field (not
+    `targets`, which is a compound result `check_field` builds itself): the
+    matches, how many are expected on success, and a description of the
+    locator/relation used, for `FieldResult.detail` and error messages."""
+    if "locator" in field:
+        loc = field["locator"]
+        matches = find_by_name_and_type(root, loc["title"], loc["control_type"])
+        detail = f"locator title={loc['title']!r} control_type={loc['control_type']!r}"
+        return matches, 1, detail
+
+    candidate = field["candidate"]
+    relation = candidate.get("relation")
+    detail = f"candidate label={candidate.get('label')!r} relation={relation!r}"
+    fn = RELATIONS.get(relation)
+    if fn is None:
+        return [], -1, detail  # -1: no expected count applies; caller reports unknown_relation
+    return fn(root, candidate), _RELATION_EXPECTED_COUNT.get(relation, 1), detail
+
+
 def check_field(root: View, name: str, field: dict, screen: str) -> FieldResult:
     """Resolve one field's control(s) under `root`. Never raises on a missing or
     ambiguous field: that is a `FieldResult`, not an error (see `self_check`)."""
     if field.get("strategy") == "deferred":
         return FieldResult(name, screen, "skipped", "deferred: not needed for now")
-
-    if "locator" in field:
-        loc = field["locator"]
-        matches = find_by_name_and_type(root, loc["title"], loc["control_type"])
-        detail = f"locator title={loc['title']!r} control_type={loc['control_type']!r}"
-        return FieldResult(name, screen, _classify(len(matches), 1), detail)
 
     if "targets" in field:
         parts = []
@@ -245,19 +259,33 @@ def check_field(root: View, name: str, field: dict, screen: str) -> FieldResult:
         detail = "; ".join(f"{part}: {status}" for part, status in parts)
         return FieldResult(name, screen, overall, detail)
 
-    if "candidate" in field:
-        candidate = field["candidate"]
-        relation = candidate.get("relation")
-        fn = RELATIONS.get(relation)
-        detail = f"candidate label={candidate.get('label')!r} relation={relation!r}"
-        if fn is None:
+    if "locator" in field or "candidate" in field:
+        matches, expected, detail = _match_field(root, field)
+        if expected < 0:
             return FieldResult(name, screen, "unknown_relation", detail)
-        matches = fn(root, candidate)
-        expected = _RELATION_EXPECTED_COUNT.get(relation, 1)
         return FieldResult(name, screen, _classify(len(matches), expected), detail)
 
     # load_config already rejects a non-deferred field with none of these.
     raise ConfigError(f"field {name!r} has neither locator, candidate nor targets")
+
+
+def resolve_control(root: View, name: str, field: dict) -> View:
+    """The single control for a `locator` or `candidate` field expected to
+    resolve to exactly one control (not `targets`, several controls; not a
+    `date_and_time`-style relation expecting two -- callers needing those
+    build their own handling). Raises `FieldCheckError`, naming why, if it is
+    not exactly one -- the same way `self_check` reports a whole screen.
+    """
+    if "targets" in field:
+        raise FieldCheckError(f"{name}: has multiple targets, not a single control")
+    matches, expected, detail = _match_field(root, field)
+    if expected != 1:
+        raise FieldCheckError(f"{name}: its relation expects {expected} control(s), not one")
+    if len(matches) != 1:
+        raise FieldCheckError(
+            f"{name}: {_classify(len(matches), 1)} ({detail}); has Candata changed?"
+        )
+    return matches[0]
 
 
 def check_screen(root: View, config: dict, screen: str) -> list[FieldResult]:
