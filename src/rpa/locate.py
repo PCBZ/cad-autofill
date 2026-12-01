@@ -145,43 +145,69 @@ def same_row_right_in_field_container(root: View, candidate: dict) -> list[View]
     return results
 
 
+def _value_pane(label: View) -> View | None:
+    """The one sibling, same row as `label`, to its right -- Candata's layout
+    wraps each field's value in a Pane next to its label, inside a Group often
+    shared by several fields (e.g. "Invoice Details", "Details"). Returns None
+    if there isn't exactly one such sibling, so a relation built on this never
+    guesses between candidates."""
+    container = label.parent()
+    if container is None:
+        return None
+    label_rect = label.rectangle()
+    if label_rect is None:
+        return None
+    candidates = []
+    for sibling in container.children():
+        if sibling is label:
+            continue
+        rect = sibling.rectangle()
+        if rect is not None and _same_row(label_rect, rect) and rect[0] > label_rect[0]:
+            candidates.append(sibling)
+    return candidates[0] if len(candidates) == 1 else None
+
+
 def direct_edit_child_of_container_following_label(root: View, candidate: dict) -> list[View]:
-    """A direct child of the label's container (e.g. packages: the quantity Edit
-    directly in the "Count" container, not the nested packaging-code Edit)."""
+    """A direct child of the label's value pane (e.g. packages: the quantity
+    Edit directly in the "Count" field's value pane, not the nested
+    packaging-code Edit beside it in the same pane)."""
     labels = _find_label(root, candidate)
     if len(labels) != 1:
         return []
-    container = labels[0].parent()
-    if container is None:
+    pane = _value_pane(labels[0])
+    if pane is None:
         return []
-    return [c for c in container.children() if c.control_type == candidate["control_type"]]
+    return [c for c in pane.children() if c.control_type == candidate["control_type"]]
 
 
 def nested_packaging_edit_in_count_container(root: View, candidate: dict) -> list[View]:
-    """An Edit nested inside one of the label's container's children (e.g.
-    package_type: the packaging-code Edit nested beside the quantity Edit)."""
+    """An Edit nested inside one of the label's value pane's children (e.g.
+    package_type: the packaging-code Edit nested beside the quantity Edit, in
+    the same "Count" field's value pane)."""
     labels = _find_label(root, candidate)
     if len(labels) != 1:
         return []
-    container = labels[0].parent()
-    if container is None:
+    pane = _value_pane(labels[0])
+    if pane is None:
         return []
     results = []
-    for direct_child in container.children():
+    for direct_child in pane.children():
         results.extend(c for c in walk(direct_child) if c.control_type == candidate["control_type"])
     return results
 
 
 def edit_in_container_following_label(root: View, candidate: dict) -> list[View]:
-    """Any Edit anywhere inside the label's container (e.g. currency: an unnamed
-    Edit beside the Currency label, at an unknown depth)."""
+    """Any Edit inside the label's value pane, at an unknown depth (e.g.
+    currency: an unnamed Edit beside the Currency label). Scoped to just that
+    field's value pane, not the whole Group several fields share, so it is not
+    confused by other fields' Edits in the same Group."""
     labels = _find_label(root, candidate)
     if len(labels) != 1:
         return []
-    container = labels[0].parent()
-    if container is None:
+    pane = _value_pane(labels[0])
+    if pane is None:
         return []
-    return [c for c in walk(container) if c.control_type == candidate["control_type"]]
+    return [c for c in walk(pane) if c.control_type == candidate["control_type"]]
 
 
 def date_and_time_in_labeled_container(root: View, candidate: dict) -> list[View]:

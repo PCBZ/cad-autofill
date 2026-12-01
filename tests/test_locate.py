@@ -192,10 +192,14 @@ class RelationTests(unittest.TestCase):
         self.assertEqual(same_row_right_in_field_container(tree, candidate), [value])
 
     def test_direct_edit_child_of_container_following_label(self):
-        label = FakeCtrl("Count", "Text")
-        direct_edit = FakeCtrl("3", "Edit")
+        # Candata's real layout: label and value pane are siblings in a Group
+        # several fields share; the quantity Edit and the nested packaging-code
+        # Edit are both inside that one value pane, not siblings of the label.
+        label = FakeCtrl("Count", "Text", rect=(0, 0, 50, 20))
+        direct_edit = FakeCtrl("3", "Edit", rect=(60, 0, 100, 20))
         nested_container = FakeCtrl(children=[FakeCtrl("CT", "Edit")])
-        container = FakeCtrl(children=[label, direct_edit, nested_container])
+        value_pane = FakeCtrl(children=[direct_edit, nested_container], rect=(60, 0, 150, 20))
+        container = FakeCtrl(children=[label, value_pane])
         tree = root(container)
         candidate = {"label": "Count", "control_type": "Edit"}
         self.assertEqual(
@@ -203,23 +207,39 @@ class RelationTests(unittest.TestCase):
         )
 
     def test_nested_packaging_edit_in_count_container(self):
-        label = FakeCtrl("Count", "Text")
-        direct_edit = FakeCtrl("3", "Edit")
+        label = FakeCtrl("Count", "Text", rect=(0, 0, 50, 20))
+        direct_edit = FakeCtrl("3", "Edit", rect=(60, 0, 100, 20))
         nested_edit = FakeCtrl("CT", "Edit")
         nested_container = FakeCtrl(children=[nested_edit])
-        container = FakeCtrl(children=[label, direct_edit, nested_container])
+        value_pane = FakeCtrl(children=[direct_edit, nested_container], rect=(60, 0, 150, 20))
+        container = FakeCtrl(children=[label, value_pane])
         tree = root(container)
         candidate = {"label": "Count", "control_type": "Edit"}
         self.assertEqual(nested_packaging_edit_in_count_container(tree, candidate), [nested_edit])
 
     def test_edit_in_container_following_label(self):
-        label = FakeCtrl("Currency", "Text")
-        wrapper = FakeCtrl(children=[FakeCtrl("", "Edit")])
-        container = FakeCtrl(children=[label, wrapper])
+        label = FakeCtrl("Currency", "Text", rect=(0, 0, 50, 20))
+        inner_edit = FakeCtrl("", "Edit")
+        wrapper = FakeCtrl(children=[inner_edit])
+        value_pane = FakeCtrl(children=[wrapper], rect=(60, 0, 150, 20))
+        container = FakeCtrl(children=[label, value_pane])
         tree = root(container)
         candidate = {"label": "Currency", "control_type": "Edit"}
         found = edit_in_container_following_label(tree, candidate)
         self.assertEqual([c.control_type for c in found], ["Edit"])
+
+    def test_edit_in_container_following_label_ignores_other_fields_in_a_shared_group(self):
+        # A big Group holding several fields: another field's Edit, elsewhere in
+        # the same Group, must not make this ambiguous.
+        label = FakeCtrl("Currency", "Text", rect=(0, 100, 50, 120))
+        value_pane = FakeCtrl(children=[FakeCtrl("", "Edit")], rect=(60, 100, 150, 120))
+        other_label = FakeCtrl("Place", "Text", rect=(0, 200, 50, 220))
+        other_pane = FakeCtrl(children=[FakeCtrl("", "Edit")], rect=(60, 200, 150, 220))
+        group = FakeCtrl(children=[label, value_pane, other_label, other_pane])
+        tree = root(group)
+        candidate = {"label": "Currency", "control_type": "Edit"}
+        found = edit_in_container_following_label(tree, candidate)
+        self.assertEqual(len(found), 1)
 
     def test_date_and_time_in_labeled_container_wants_exactly_two(self):
         # Nested a level deeper (in wrapper Panes), not direct siblings of the
