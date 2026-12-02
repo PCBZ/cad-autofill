@@ -1,14 +1,14 @@
 """ShipmentFlow: the fixed order of the extract command.
 
-    load -> extract -> validate -+- passed -> classify -> write_csv -> done
+    load -> extract -> validate -+- passed -> classify -> write_excel -> done
                                  `- failed -> write_review -> stop for a person
     load (corrections.toml found) -> apply_corrections -> validate -> ...
     load (already reviewed, no corrections.toml) -> stop: delete output/<shipment>/ to redo
 
 Only extraction needs a model, so it is the one step passed in from outside
 (`extractor`): the extraction crew (src/crews/extraction) in main.py, a fake in tests. The other
-steps are code; the review files and corrections are src/review.py (#36). Steps that
-belong to later issues are stubs that say so: classify (#18, #19), write_csv (#11).
+steps are code; the review files and corrections are src/review.py (#36), the import
+file is src/excel_writer.py (#11). classify is a stub until #18 and #19.
 
 The Flow state is not persisted: a stopped run resumes from output/<shipment>/shipment.json.
 """
@@ -19,7 +19,7 @@ from pathlib import Path
 from crewai.flow.flow import Flow, listen, or_, router, start
 from opentelemetry.trace import Span
 
-from src import report, review, validator
+from src import excel_writer, report, review, validator
 from src.schema import Email, Shipment, ShipmentState
 from src.telemetry import RunTrace
 from src.text.pdf_text import PdfReadError, PdfText, read_pdf
@@ -49,12 +49,14 @@ class ShipmentFlow(Flow[ShipmentState]):
         output_dir: Path,
         settings: dict,
         extractor: Extractor,
+        template: excel_writer.Template,
     ):
         super().__init__(suppress_flow_events=True)
         self.shipment_dir = shipment_dir
         self.output_dir = output_dir
         self.settings = settings
         self.extractor = extractor
+        self.template = template
         self.trace = RunTrace(output_dir / "trace.jsonl", shipment=shipment_dir.name)
         self.documents: list[PdfText] = []
         self.email: Email | None = None
@@ -202,7 +204,7 @@ class ShipmentFlow(Flow[ShipmentState]):
                 "then run extract again",
             )
 
-    # --- classify, write_csv --------------------------------------------------
+    # --- classify, write_excel ------------------------------------------------
 
     @listen("passed")
     def classify(self) -> None:
@@ -210,14 +212,20 @@ class ShipmentFlow(Flow[ShipmentState]):
             span.set_attribute("skipped", "Jev classification is milestone M2 (issues #18, #19)")
 
     @listen(classify)
-    def write_csv(self) -> None:
-        with self.trace.step("write_csv") as span:
-            span.set_attribute("skipped", "csv_writer is issue #11")
+    def write_excel(self) -> None:
+        with self.trace.step("write_excel") as span:
             self._save()
+            path = self.output_dir / excel_writer.FILE_NAME
+            rows = excel_writer.write_lines(self.state.shipment.lines, path, self.template)
+            span.set_attribute("rows", rows)
+            span.set_attribute("template", self.template.meta.status)
             self.state.outcome = OUTCOME_DONE
-            self.state.messages.append(
-                f"done: {self.output_dir / 'shipment.json'} (no csv yet, issue #11)"
-            )
+            self.state.messages.append(f"done: {path} ({rows} invoice lines)")
+            if self.template.meta.status == "draft":
+                self.state.messages.append(
+                    f"{excel_writer.TEMPLATE.name} is still a draft: check its columns "
+                    "against Candata's import template before importing"
+                )
 
     # --- outputs ----------------------------------------------------------------
 
@@ -233,11 +241,24 @@ class ShipmentFlow(Flow[ShipmentState]):
 
 
 def run_extract(
-    settings: dict, shipment_dir: Path, output_dir: Path, *, extractor: Extractor
+    settings: dict,
+    shipment_dir: Path,
+    output_dir: Path,
+    *,
+    extractor: Extractor,
+    template: excel_writer.Template | None = None,
 ) -> ShipmentState:
-    """Run the extract command for one shipment folder and return the final state."""
+    """Run the extract command for one shipment folder and return the final state.
+
+    The import template is read before anything else, so a broken
+    config/excel_template.toml (excel_writer.TemplateError) costs no model call.
+    """
     flow = ShipmentFlow(
-        shipment_dir=shipment_dir, output_dir=output_dir, settings=settings, extractor=extractor
+        shipment_dir=shipment_dir,
+        output_dir=output_dir,
+        settings=settings,
+        extractor=extractor,
+        template=template or excel_writer.load_template(),
     )
     try:
         with flow.trace.step("run") as span:

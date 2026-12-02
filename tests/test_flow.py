@@ -17,6 +17,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 
+import openpyxl
 import pymupdf
 
 from src.review import read_corrections
@@ -127,6 +128,11 @@ class FlowTests(unittest.TestCase):
         self.assertTrue(saved.validation.passed)
         self.assertEqual(saved.email.message_id, "18c2f0a9d3e4b5c6")  # from email.json
         self.assertIn("Result: passed", (self.output_dir / "validation_report.md").read_text())
+        sheet = openpyxl.load_workbook(self.output_dir / "invoice_lines.xlsx").active
+        self.assertEqual(sheet.max_row, 3)  # headings and the two lines
+        self.assertIn("done: ", state.messages[0])
+        self.assertIn("(2 invoice lines)", state.messages[0])
+        self.assertIn("still a draft", state.messages[1])
 
     def test_failed_validation_stops_for_a_person(self):
         from src.flow import OUTCOME_NEEDS_REVIEW
@@ -137,6 +143,7 @@ class FlowTests(unittest.TestCase):
         report = (self.output_dir / "validation_report.md").read_text()
         self.assertIn("FAILED", report)
         self.assertIn("invoice_total", report)
+        self.assertFalse((self.output_dir / "invoice_lines.xlsx").exists())
         saved = Shipment.model_validate_json((self.output_dir / "shipment.json").read_text())
         self.assertFalse(saved.validation.passed)
 
@@ -281,7 +288,7 @@ class FlowTests(unittest.TestCase):
         fill_in(self.output_dir, {}, accept={"header.gross_weight": "EMF counts the pallets"})
         state = self.run_flow(FakeExtractor(make_shipment()))
         self.assertEqual(state.outcome, OUTCOME_DONE)
-        self.assertIn("write_csv", [s["name"] for s in self.spans()])
+        self.assertIn("write_excel", [s["name"] for s in self.spans()])
         saved = self.saved()
         self.assertTrue(saved.validation.passed)
         self.assertTrue(saved.validation.issues[0].accepted)
@@ -361,7 +368,7 @@ class FlowTests(unittest.TestCase):
         spans = self.spans()
         self.assertEqual(
             [s["name"] for s in spans],
-            ["load", "extract", "validate", "classify", "write_csv", "run"],
+            ["load", "extract", "validate", "classify", "write_excel", "run"],
         )
         load = spans[0]
         self.assertEqual(load["attributes"]["pdfs"], 3)
@@ -429,6 +436,16 @@ class MainExtractTests(unittest.TestCase):
 
     def test_empty_folder_exits_4(self):
         self.assertEqual(self.run_main()[0], 4)
+
+    def test_broken_import_template_exits_1_before_any_model_call(self):
+        template = self.root / "excel_template.toml"
+        template.write_text("[meta]\n")
+        with mock.patch("src.excel_writer.TEMPLATE", template):
+            code, out, err = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("excel_template.toml is not right", err)
+        self.assertEqual(out, "")
+        self.assertFalse((self.root / "output" / "s1").exists())
 
     def test_lists_other_shipments_waiting_for_review(self):
         waiting = self.root / "output" / "s0"
