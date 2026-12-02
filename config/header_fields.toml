@@ -7,6 +7,8 @@
 # Do not pass label-based candidates directly as pywinauto child_window kwargs.
 # port_of_loading, port_of_discharge, invoice_number, invoice_date, incoterms are
 # deferred (not needed for now, business decision 2026-11-26); no tier 2/3 fields.
+# Issue #26: all 15 non-deferred fields resolved to exactly one control with
+# tools/check_candata_fields.py on 2026-11-30 (header 9/9, cci 6/6, one session).
 
 [meta]
 schema_version = 1
@@ -26,7 +28,7 @@ fallback_enabled = false
 
 [bl_number]
 strategy = "tier1"
-status = "observed_candidate"
+status = "verified"
 screen = "header"
 type = "text"
 locator = { title = "Bill of Lading", control_type = "Edit" }
@@ -35,7 +37,7 @@ notes = "Scope to shipment header; require one match and reconfirm after reopeni
 
 [cargo_control_number]
 strategy = "tier1"
-status = "observed_candidate"
+status = "verified"
 screen = "header"
 type = "text"
 locator = { title = "Cargo Control #", control_type = "Edit" }
@@ -43,7 +45,7 @@ readback = "nonempty_observed"
 
 [carrier_code]
 strategy = "tier1"
-status = "structural_candidate"
+status = "verified"
 screen = "header"
 type = "autocomplete"
 candidate = { label = "Carrier", label_type = "Text", control_type = "Edit", relation = "same_row_right_in_field_container" }
@@ -52,7 +54,7 @@ notes = "Input Name is blank. Verify parent/label association and exact-match ca
 
 [port_of_entry]
 strategy = "tier1"
-status = "structural_candidate"
+status = "verified"
 screen = "header"
 type = "autocomplete"
 candidate = { label = "Port", label_type = "Text", control_type = "Edit", relation = "same_row_right_in_field_container" }
@@ -61,7 +63,7 @@ notes = "Observed as Edit, not the design example's ComboBox. Confirm Port means
 
 [eta]
 strategy = "tier1"
-status = "structural_candidate"
+status = "verified"
 screen = "header"
 type = "datetime"
 candidate = { label = "ETA Date", label_type = "Text", control_type = "Edit", relation = "date_and_time_in_labeled_container" }
@@ -70,7 +72,7 @@ notes = "Adjacent date and time inputs exist. Resolve both roles and confirm dat
 
 [shipper]
 strategy = "tier1"
-status = "observed_candidate"
+status = "verified"
 screen = "cci"
 type = "party"
 locator = { title = "Shipper", control_type = "Edit" }
@@ -80,7 +82,7 @@ notes = "Independent named Shipper control observed. Require unique match in the
 
 [consignee]
 strategy = "tier1"
-status = "observed_candidate"
+status = "verified"
 screen = "cci"
 type = "party"
 locator = { title = "Consignee", control_type = "Edit" }
@@ -102,7 +104,7 @@ notes = "Deferred per business decision (issue #4, 2026-11-26): not needed for n
 
 [packages]
 strategy = "tier1"
-status = "structural_candidate"
+status = "verified"
 screen = "cci"
 type = "integer"
 scope = "selected CCI / Invoice Details"
@@ -112,7 +114,7 @@ notes = "User confirms Count is package quantity. Distinguish the direct quantit
 
 [package_type]
 strategy = "tier1"
-status = "structural_candidate"
+status = "verified"
 screen = "cci"
 type = "autocomplete"
 scope = "selected CCI / Invoice Details"
@@ -123,7 +125,7 @@ notes = "User confirms CT means cartons. This is the nested code Edit beside the
 
 [gross_weight]
 strategy = "tier1"
-status = "structural_candidate"
+status = "verified"
 screen = "header"
 type = "decimal"
 candidate = { label = "Weight", label_type = "Text", control_type = "Edit", relation = "same_row_right_in_field_container" }
@@ -132,7 +134,7 @@ notes = "Confirm gross versus net and the displayed unit before writing. Do not 
 
 [vessel_voyage]
 strategy = "tier1"
-status = "observed_candidate"
+status = "verified"
 screen = "header"
 type = "compound"
 readback = "nonempty_observed"
@@ -144,7 +146,7 @@ targets = [
 
 [container]
 strategy = "tier1"
-status = "observed_candidate"
+status = "verified"
 screen = "header"
 type = "text"
 locator = { title = "Containers", control_type = "Edit" }
@@ -165,7 +167,7 @@ notes = "Deferred per business decision (issue #4, 2026-11-26): not needed for n
 
 [vendor]
 strategy = "tier1"
-status = "observed_candidate"
+status = "verified"
 screen = "header"
 type = "party"
 locator = { title = "Vendor", control_type = "Edit" }
@@ -174,7 +176,7 @@ notes = "Observed multiline party/address display. Confirm editability and looku
 
 [purchaser]
 strategy = "tier1"
-status = "observed_candidate"
+status = "verified"
 screen = "cci"
 type = "party"
 locator = { title = "Purchaser", control_type = "Edit" }
@@ -184,7 +186,7 @@ notes = "Independent named Purchaser control observed. Require unique match in t
 
 [currency]
 strategy = "tier1"
-status = "structural_candidate"
+status = "verified"
 screen = "cci"
 type = "autocomplete"
 scope = "selected CCI / Invoice Details"
