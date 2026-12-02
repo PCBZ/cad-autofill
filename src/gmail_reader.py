@@ -7,9 +7,9 @@ body is never saved). Processed message IDs are kept in output/gmail_state.json,
 running fetch again never creates a second folder for the same message.
 
 Access is read-only (gmail.readonly): the program cannot send, delete or relabel mail.
-Two confirmations, as the design doc asks: before the mailbox is opened (it shows the
-mailbox, scope, label, senders and since-date), and before anything is downloaded (it
-lists the matching emails and their PDFs). Cancelling either leaves nothing changed.
+fetch does not ask before it searches or downloads: it only copies documents into
+inbox/, and every shipment still goes through a person later (validation review, and
+the broker before submit).
 
 The Gmail calls sit behind `Mailbox`; tests pass a fake, so no test opens a mailbox.
 Google's libraries are imported only when the real mailbox is opened.
@@ -44,8 +44,6 @@ RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL"} | {
     f"{p}{n}" for p in ("COM", "LPT") for n in range(1, 10)
 }
 MAX_NAME = 120
-
-Confirm = Callable[[str], bool]
 
 
 class FetchSettingsError(Exception):
@@ -230,14 +228,12 @@ def save_shipment(mailbox: Mailbox, found: Found, inbox: Path) -> tuple[Path, li
 class FetchResult:
     messages: list[str] = field(default_factory=list)
     folders: list[Path] = field(default_factory=list)
-    cancelled: bool = False
 
 
 def run_fetch(
     settings: dict,
     root: Path,
     *,
-    confirm: Confirm,
     open_mailbox: OpenMailbox | None = None,
     now: dt.datetime | None = None,
 ) -> FetchResult:
@@ -263,11 +259,6 @@ def run_fetch(
     state = load_state(state_path, address)
     since = state.since()
 
-    if not confirm(search_prompt(gmail, address, senders, since, limit, root)):
-        result.cancelled = True
-        result.messages.append("cancelled: Gmail was not opened")
-        return result
-
     mailbox = open_mailbox(settings, root, address)
     label = mailbox.label_id(gmail["label"])
     if label is None:
@@ -283,11 +274,6 @@ def run_fetch(
     newest = max((f.email.received for f in found + skipped), default=None)
 
     log = Log(root / gmail.get("log_file", DEFAULT_LOG), now)
-    if found and not confirm(download_prompt(found, skipped, left)):
-        result.cancelled = True
-        result.messages.append("cancelled: nothing was downloaded")
-        return result
-
     inbox = root / settings["paths"]["inbox"]
     for item in skipped:
         log.write(item, "skipped", reason="sender not in allowed_senders")
@@ -347,7 +333,7 @@ class Log:
             f.write(json.dumps(record) + "\n")
 
 
-# --- settings and prompts ---------------------------------------------------------
+# --- settings --------------------------------------------------------------------
 
 
 def mailbox_address(gmail: dict) -> str:
@@ -374,44 +360,6 @@ def max_messages(gmail: dict) -> int:
             f"[gmail] max_messages must be a whole number from 1 to {MAX_MESSAGES}"
         )
     return limit
-
-
-def search_prompt(
-    gmail: dict, address: str, senders: set[str], since: dt.datetime | None, limit: int, root: Path
-) -> str:
-    return "\n".join(
-        [
-            "fetch will open this Gmail mailbox and search it:",
-            f"  mailbox:  {address}",
-            "  access:   read-only (gmail.readonly); it cannot send, delete or relabel mail",
-            f"  label:    {gmail['label']}",
-            f"  senders:  {', '.join(sorted(senders))} (other senders are skipped)",
-            "  since:    " + (f"{since:%Y-%m-%d %H:%M} UTC" if since else "the start (first run)"),
-            f"  at most:  {limit} emails this run",
-            (
-                "If there is no saved token, a browser opens to sign in; the token is saved to "
-                f"{root / gmail['token_file']}."
-            ),
-            "Nothing is downloaded yet, and nothing is sent to AI.",
-        ]
-    )
-
-
-def download_prompt(found: list[Found], skipped: list[Found], left: int) -> str:
-    lines = [f"{len(found)} shipment email(s) to download into inbox/:"]
-    for item in found:
-        email = item.email
-        lines.append(f"  {email.received:%Y-%m-%d %H:%M} UTC  {email.sender}  {email.subject!r}")
-        for pdf in item.pdfs:
-            lines.append(f"      {pdf.filename} ({max(1, round(pdf.size / 1024))} KB)")
-        for flag in item.flags():
-            lines.append(f"      flagged: {flag}")
-    if skipped:
-        lines.append(f"{len(skipped)} email(s) from other senders will be skipped.")
-    if left:
-        lines.append(f"{left} more wait for the next run (max_messages).")
-    lines.append("Only the PDFs and email.json are saved; the email body is not.")
-    return "\n".join(lines)
 
 
 # --- the real mailbox -------------------------------------------------------------

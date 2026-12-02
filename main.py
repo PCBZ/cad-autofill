@@ -9,10 +9,7 @@ output/<shipment>/corrections.toml is filled in, running it again applies the
 corrections and validates without calling the extraction crew. To start a
 shipment over, delete output/<shipment>/.
 
-`fetch` asks twice before it acts: before it opens the mailbox, and before it
-downloads anything. Answering no, or running without a terminal, changes nothing.
-
-Exit codes: 0 done (also a cancelled fetch), 1 settings error (settings.toml,
+Exit codes: 0 done, 1 settings error (settings.toml,
 excel_template.toml, the key, the Gmail OAuth client or token), 2 bad arguments,
 3 not implemented yet,
 4 stopped for a person (a scanned PDF, validation issues to correct, or an output file
@@ -81,22 +78,11 @@ def not_implemented(message: str) -> int:
     return EXIT_NOT_IMPLEMENTED
 
 
-def ask(text: str) -> bool:
-    """Show what is about to happen and wait for an explicit yes."""
-    print(text)
-    try:
-        answer = input("Continue? [y/N] ")
-    except (EOFError, KeyboardInterrupt):
-        print()
-        return False
-    return answer.strip().lower() in {"y", "yes"}
-
-
 def fetch(settings: dict) -> int:
     from src.gmail_reader import FetchSettingsError, GmailError, run_fetch
 
     try:
-        result = run_fetch(settings, PROJECT_ROOT, confirm=ask)
+        result = run_fetch(settings, PROJECT_ROOT)
     except NotImplementedError as e:
         return not_implemented(str(e))
     except FetchSettingsError as e:

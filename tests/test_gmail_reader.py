@@ -101,24 +101,17 @@ class FetchTests(unittest.TestCase):
             },
             "paths": {"inbox": "inbox", "output": "output"},
         }
-        self.prompts = []
         self.opened = 0
 
-    def fetch(self, mailbox, answers=(True, True)):
-        answers = list(answers)
-
-        def confirm(text):
-            self.prompts.append(text)
-            return answers.pop(0)
-
+    def fetch(self, mailbox):
         def open_mailbox(settings, root, address):
             self.opened += 1
             self.assertEqual(address, MAILBOX)
             return mailbox
 
-        return run_fetch(
-            self.settings, self.root, confirm=confirm, open_mailbox=open_mailbox, now=NOW
-        )
+        # fetch never waits for a person: there is no prompt to answer.
+        with mock.patch("builtins.input", side_effect=AssertionError("fetch asked a question")):
+            return run_fetch(self.settings, self.root, open_mailbox=open_mailbox, now=NOW)
 
     def state(self):
         return json.loads((self.root / "output" / "gmail_state.json").read_text())
@@ -152,39 +145,21 @@ class FetchTests(unittest.TestCase):
         self.assertTrue(all("subject" not in r for r in self.log()))
         self.assertIn("next: python main.py extract inbox/20261120-a1", result.messages)
         self.assertIn("skipped 1 email(s)", "\n".join(result.messages))
-        self.assertIn("gmail.readonly", self.prompts[0])
-        self.assertIn("Shipment a1", self.prompts[1])
-        self.assertNotIn("spam@x.example", self.prompts[1])
 
     def test_second_run_creates_nothing_new_and_searches_from_the_newest(self):
         mailbox = FakeMailbox([message("a1", day=20), message("b2", day=21)])
         self.fetch(mailbox)
-        result = self.fetch(mailbox, answers=[True])
+        result = self.fetch(mailbox)
         self.assertEqual(len(list((self.root / "inbox").iterdir())), 2)
         since = dt.datetime(2026, 11, 20, 9, tzinfo=dt.UTC)  # newest minus one day
         self.assertEqual(mailbox.queries[-1], f"after:{int(since.timestamp())}")
         self.assertEqual(result.messages, ["no new shipment emails"])
-        self.assertEqual(len(self.prompts), 3)  # no download prompt when nothing is new
-
-    def test_no_at_the_first_prompt_never_opens_gmail(self):
-        result = self.fetch(FakeMailbox([message("a1")]), answers=[False])
-        self.assertTrue(result.cancelled)
-        self.assertEqual(self.opened, 0)
-        self.assertFalse((self.root / "output").exists())
-
-    def test_no_at_the_download_prompt_changes_nothing(self):
-        result = self.fetch(
-            FakeMailbox([message("a1"), message("c3", sender="x@y.example")]), answers=[True, False]
-        )
-        self.assertTrue(result.cancelled)
-        self.assertFalse((self.root / "inbox").exists())
-        self.assertFalse((self.root / "output").exists())
 
     def test_empty_allowed_senders_fetches_nothing(self):
         self.settings["gmail"]["allowed_senders"] = []
-        result = self.fetch(FakeMailbox([message("a1")]), answers=[])
+        result = self.fetch(FakeMailbox([message("a1")]))
         self.assertIn("nothing is fetched", result.messages[0])
-        self.assertEqual((self.prompts, self.opened), ([], 0))
+        self.assertEqual(self.opened, 0)
 
     def test_settings_errors(self):
         self.settings["gmail"]["mailbox"] = ""
@@ -223,7 +198,6 @@ class FetchTests(unittest.TestCase):
         self.assertIn("2 PDFs, expected 3", text)
         self.assertIn("other attachments not opened: docs.zip", text)
         self.assertFalse((self.root / "inbox" / "20261120-c3" / "docs.zip").exists())
-        self.assertIn("flagged: no PDF attachment", self.prompts[1])
         flags = {r["message_id"]: r["flags"] for r in self.log()}
         self.assertEqual(flags["a1"], ["no PDF attachment"])
 
@@ -303,14 +277,6 @@ class MainFetchTests(unittest.TestCase):
         )
         self.assertEqual(self.run_main(NotImplementedError("x"))[0], main.EXIT_NOT_IMPLEMENTED)
         self.assertEqual(self.run_main([gmail_reader.FetchResult(messages=["done"])])[0], 0)
-
-    def test_ask_needs_an_explicit_yes(self):
-        with contextlib.redirect_stdout(io.StringIO()):
-            for answer, expected in [("y", True), ("YES", True), ("", False), ("n", False)]:
-                with mock.patch("builtins.input", return_value=answer):
-                    self.assertIs(main.ask("go?"), expected)
-            with mock.patch("builtins.input", side_effect=EOFError):
-                self.assertFalse(main.ask("go?"))
 
 
 class OpenGmailTests(unittest.TestCase):
