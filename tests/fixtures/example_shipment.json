@@ -1,5 +1,5 @@
 {
-  "_comment": "Made-up values for tools/demo_text_fields.py's dry run (issue #23). Never real shipment data.",
+  "_comment": "Made-up values for tools/demo_text_fields.py (issue #23) and tools/demo_autocomplete_fields.py (issue #24) dry runs. Never real shipment data. package_type/currency use real Candata reference codes (not shipment data) since an autocomplete field must match an existing candidate; carrier_code/port_of_entry are left out (no confirmed valid code to test with), so those two are skipped, not filled, by the autocomplete dry run.",
   "header": {
     "bl_number": "EXAMPLE0000001",
     "cargo_control_number": "EXAMPLE0000002",
@@ -7,6 +7,8 @@
     "gross_weight": 1234.56
   },
   "cci": {
-    "packages": 20
+    "packages": 20,
+    "package_type": "CT",
+    "currency": "USD"
   }
 }
