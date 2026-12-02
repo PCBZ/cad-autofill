@@ -143,7 +143,8 @@ class FetchTests(unittest.TestCase):
         actions = sorted((r["message_id"], r["action"]) for r in self.log())
         self.assertEqual(actions, [("a1", "fetched"), ("b2", "fetched"), ("c3", "skipped")])
         self.assertTrue(all("subject" not in r for r in self.log()))
-        self.assertIn("next: python main.py extract inbox/20261120-a1", result.messages)
+        folder_a1 = Path("inbox", "20261120-a1")  # printed with the platform's separator
+        self.assertIn(f"next: python main.py extract {folder_a1}", result.messages)
         self.assertIn("skipped 1 email(s)", "\n".join(result.messages))
 
     def test_second_run_creates_nothing_new_and_searches_from_the_newest(self):
@@ -194,7 +195,9 @@ class FetchTests(unittest.TestCase):
         )
         result = self.fetch(mailbox)
         text = "\n".join(result.messages)
-        self.assertIn("fetched inbox/20261120-a1 (0 PDFs); flagged: no PDF attachment", text)
+        self.assertIn(
+            f"fetched {Path('inbox', '20261120-a1')} (0 PDFs); flagged: no PDF attachment", text
+        )
         self.assertIn("2 PDFs, expected 3", text)
         self.assertIn("other attachments not opened: docs.zip", text)
         self.assertFalse((self.root / "inbox" / "20261120-c3" / "docs.zip").exists())
