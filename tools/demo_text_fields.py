@@ -11,6 +11,12 @@ This does not set `[meta] automation_enabled`; it calls `fill_text_field`
 directly with the fields it means to try, not `fill_header_fields`'s
 all-or-nothing gate, so it works before that flag is ever turned on.
 
+Every field still needs `status = "verified"` in config/header_fields.toml,
+though (fill_text_field refuses anything else): nothing in this repo sets
+that automatically, including the read-only tools/check_candata_fields.py --
+it has to be set by hand, or already be set (see issue #26/PR #57). Expect
+every field to report "FAIL: status is not 'verified'" until it is.
+
 Usage
 -----
 1. Open Candata, a NEW entry, on the header screen. Never save it.
