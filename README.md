@@ -89,9 +89,11 @@ whether the mailbox is on Google Workspace.
    program never sends, deletes or relabels mail.
 4. Create an OAuth client ID of type **Desktop app**, download the JSON and
    save it as `secrets/gmail_client.json`.
-5. The first `python main.py fetch` opens a browser. The mailbox owner signs
+5. Set `[gmail] mailbox` in `config/settings.toml` to the receiving address.
+   The first `python main.py fetch` opens a browser. The mailbox owner signs
    in and approves read-only access; the token is saved to
-   `secrets/gmail_token.json`.
+   `secrets/gmail_token.json`, bound to that address. `fetch` refuses a token
+   for another mailbox or a wider scope; delete the file to sign in again.
 
 In Gmail, create a filter on the senders' addresses that applies the label
 (for example `CAD/Incoming`). Set the same label and the allowed senders in
@@ -161,7 +163,7 @@ Then:
 
 1. Copy `.env.example` to `.env` and set `OPENROUTER_API_KEY`.
 2. Put the Gmail OAuth client in `secrets/gmail_client.json` (see "Gmail API" above).
-3. Set the Gmail label and `allowed_senders` in `config/settings.toml`.
+3. Set the Gmail `mailbox`, `label` and `allowed_senders` in `config/settings.toml`.
 
 Commands (with the virtual environment active, so `python` is the `.venv`
 interpreter; without activating, use `.venv/bin/python` or
@@ -169,7 +171,7 @@ interpreter; without activating, use `.venv/bin/python` or
 
 | Command | What it does | Status |
 | --- | --- | --- |
-| `python main.py fetch` | Gmail label → `inbox/<shipment>/` | Not implemented yet (#33) |
+| `python main.py fetch` | Gmail label → `inbox/<YYYYMMDD>-<message id>/` with the PDFs and `email.json` (no email body) | Done. Asks before it opens the mailbox and again before it downloads. Processed messages are kept in `output/gmail_state.json`, so a rerun creates nothing new; skipped emails are in `output/fetch_log.jsonl`. Merging a thread's emails (`merge_by_thread`) not yet |
 | `python main.py extract inbox/<shipment>` | PDFs → JSON, validation report, `invoice_lines.xlsx` for the Candata import. After a validation failure, fill in `output/<shipment>/corrections.toml` and run it again to continue | Partly: reads the PDFs, runs the extraction crew (needs `OPENROUTER_API_KEY`), validates, resumes from corrections and writes the xlsx. The xlsx columns in `config/excel_template.toml` are a draft until checked against Candata's import template; Jev classification (#18, #19) not yet |
 | `python main.py fill inbox/<shipment>` | Fill Candata, import lines, stop before submit | Not implemented yet (#28) |
 
