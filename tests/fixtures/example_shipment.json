@@ -1,0 +1,12 @@
+{
+  "_comment": "Made-up values for tools/demo_text_fields.py's dry run (issue #23). Never real shipment data.",
+  "header": {
+    "bl_number": "EXAMPLE0000001",
+    "cargo_control_number": "EXAMPLE0000002",
+    "container": "EXAMPLE0000003,EXAMPLE0000004",
+    "gross_weight": 1234.56
+  },
+  "cci": {
+    "packages": 20
+  }
+}
