@@ -3,7 +3,8 @@
     load -> extract -> validate -+- passed -> classify -> write_excel -> done
                                  `- failed -> write_review -> stop for a person
     load (corrections.toml found) -> apply_corrections -> validate -> ...
-    load (already reviewed, no corrections.toml) -> stop: delete output/<shipment>/ to redo
+    load (already reviewed, no corrections.toml) -> validate -> ...  saved shipment.json, no model;
+        delete output/<shipment>/ to extract again from the PDFs
 
 Only extraction needs a model, so it is the one step passed in from outside
 (`extractor`): the extraction crew (src/crews/extraction) in main.py, a fake in tests. The other
@@ -30,7 +31,7 @@ OUTCOME_UNREADABLE = "unreadable"
 OUTCOME_SCANNED = "scanned"
 OUTCOME_NEEDS_REVIEW = "needs_review"
 OUTCOME_EXTRACTION_FAILED = "extraction_failed"
-OUTCOME_ALREADY_REVIEWED = "already_reviewed"
+OUTCOME_WRITE_FAILED = "write_failed"
 
 Extractor = Callable[[list[PdfText]], Shipment]
 
@@ -60,6 +61,7 @@ class ShipmentFlow(Flow[ShipmentState]):
         self.trace = RunTrace(output_dir / "trace.jsonl", shipment=shipment_dir.name)
         self.documents: list[PdfText] = []
         self.email: Email | None = None
+        self.mode = "fresh"  # fresh, resume or reviewed: set by load, read by route
         self.state.shipment_dir = str(shipment_dir)
 
     # --- load -------------------------------------------------------------------
@@ -70,6 +72,7 @@ class ShipmentFlow(Flow[ShipmentState]):
             self.output_dir.mkdir(parents=True, exist_ok=True)
             if (self.output_dir / review.CORRECTIONS).exists():
                 span.set_attribute("mode", "resume")
+                self.mode = "resume"
                 saved = self.output_dir / "shipment.json"
                 if not saved.exists():
                     return self._stop(
@@ -79,24 +82,32 @@ class ShipmentFlow(Flow[ShipmentState]):
                     saved.read_text(encoding="utf-8")
                 )
                 return
-            if self._already_reviewed():
-                # A fresh run would overwrite the person's values and the review log.
-                return self._stop(
-                    OUTCOME_ALREADY_REVIEWED,
-                    f"{self.output_dir / 'shipment.json'} has values a person gave at review; "
-                    f"to extract again from the PDFs, delete {self.output_dir} first",
+            reviewed = self._reviewed_shipment()
+            if reviewed:
+                # A fresh run would overwrite the person's values and the review log, so
+                # use them as saved: validate again and rewrite the outputs (the xlsx, if
+                # an earlier run could not write it). No model call.
+                span.set_attribute("mode", "reviewed")
+                self.mode = "reviewed"
+                self.state.shipment = reviewed
+                self.state.messages.append(
+                    f"used the reviewed {self.output_dir / 'shipment.json'}; to extract again "
+                    f"from the PDFs, delete {self.output_dir} first"
                 )
+                return
             span.set_attribute("mode", "fresh")
             self._read_inputs(span)
 
-    def _already_reviewed(self) -> bool:
+    def _reviewed_shipment(self) -> Shipment | None:
+        """The saved shipment, if a person gave values or accepted issues at review."""
         saved = self.output_dir / "shipment.json"
         if not saved.exists():
-            return False
+            return None
         try:
-            return bool(Shipment.model_validate_json(saved.read_text(encoding="utf-8")).review)
+            shipment = Shipment.model_validate_json(saved.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return False  # unreadable: nothing worth keeping, extract again
+            return None  # unreadable: nothing worth keeping, extract again
+        return shipment if shipment.review else None
 
     def _read_inputs(self, span: Span) -> None:
         pdfs = sorted(p for p in self.shipment_dir.iterdir() if p.suffix.lower() == ".pdf")
@@ -133,7 +144,7 @@ class ShipmentFlow(Flow[ShipmentState]):
     def route(self) -> str:
         if self.state.outcome:
             return "stopped"
-        return "resume" if self.state.shipment else "fresh"
+        return self.mode
 
     # --- extract ----------------------------------------------------------------
 
@@ -179,9 +190,9 @@ class ShipmentFlow(Flow[ShipmentState]):
 
     # --- validate ---------------------------------------------------------------
 
-    @router(or_(extract, apply_corrections))
+    @router(or_(extract, apply_corrections, "reviewed"))
     def validate(self) -> str:
-        if self.state.outcome:  # extract stopped
+        if self.state.outcome:  # extract or apply_corrections stopped
             return "stopped"
         with self.trace.step("validate") as span:
             tolerance = self.settings["validation"]["amount_tolerance"]
@@ -193,6 +204,8 @@ class ShipmentFlow(Flow[ShipmentState]):
     @listen("failed")
     def write_review(self) -> None:
         with self.trace.step("write_review"):
+            # An xlsx from an earlier passing run must not sit next to a failed one.
+            (self.output_dir / excel_writer.FILE_NAME).unlink(missing_ok=True)
             self._save()
             open_issues = self.state.shipment.validation.open_issues
             corrections = self.output_dir / review.CORRECTIONS
@@ -216,7 +229,15 @@ class ShipmentFlow(Flow[ShipmentState]):
         with self.trace.step("write_excel") as span:
             self._save()
             path = self.output_dir / excel_writer.FILE_NAME
-            rows = excel_writer.write_lines(self.state.shipment.lines, path, self.template)
+            try:
+                rows = excel_writer.write_lines(self.state.shipment.lines, path, self.template)
+            except OSError as e:
+                span.set_attribute("failed", type(e).__name__)
+                return self._stop(
+                    OUTCOME_WRITE_FAILED,
+                    f"could not write {path} ({e.strerror or e}); if it is open in Excel, "
+                    "close it, then run extract again",
+                )
             span.set_attribute("rows", rows)
             span.set_attribute("template", self.template.meta.status)
             self.state.outcome = OUTCOME_DONE

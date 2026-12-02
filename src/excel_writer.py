@@ -19,6 +19,14 @@ from src.schema import Line, Scalar, Strict
 TEMPLATE = Path(__file__).resolve().parent.parent / "config" / "excel_template.toml"
 FILE_NAME = "invoice_lines.xlsx"
 TEXT_FORMAT = "@"  # Excel's text format: the cell keeps "0101.21" as typed
+# Column types each Line field can be written as: text stays text ("0101.21" must not
+# become 101.21), and a decimal is never cut to an integer (2.5 must not become 2).
+ALLOWED_TYPES = {
+    str: {"text"},
+    float: {"decimal", "text"},
+    int: {"integer", "decimal", "text"},
+}
+SHEET_NAME_FORBIDDEN = set("/\\*?:[]")  # characters Excel refuses in a sheet name
 
 
 class TemplateError(Exception):
@@ -35,6 +43,12 @@ class Column(Strict):
     def _known_field(self) -> "Column":
         if self.field not in Line.model_fields:
             raise ValueError(f"{self.field!r} is not a Line field ({', '.join(Line.model_fields)})")
+        allowed = ALLOWED_TYPES[Line.model_fields[self.field].annotation]
+        if self.type not in allowed:
+            raise ValueError(
+                f"{self.heading}: {self.field} cannot be written as {self.type}; "
+                f"use {' or '.join(sorted(allowed))}"
+            )
         if self.format and self.type != "decimal":
             raise ValueError(f"{self.heading}: `format` is only for decimal columns")
         return self
@@ -43,6 +57,15 @@ class Column(Strict):
 class Meta(Strict):
     status: Literal["draft", "confirmed"]
     sheet: str = Field(min_length=1, max_length=31)  # Excel's sheet name limit
+
+    @model_validator(mode="after")
+    def _sheet_name(self) -> "Meta":
+        refused = sorted(SHEET_NAME_FORBIDDEN & set(self.sheet))
+        if refused:
+            raise ValueError(
+                f"sheet name {self.sheet!r} has characters Excel refuses: {' '.join(refused)}"
+            )
+        return self
 
 
 class Template(Strict):

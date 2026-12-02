@@ -64,6 +64,27 @@ class TemplateTests(unittest.TestCase):
         with self.assertRaisesRegex(excel_writer.TemplateError, "headings used twice: HS"):
             self.load(TEMPLATE_TOML.replace('"No"', '"HS"'))
 
+    def test_text_fields_cannot_be_numbers_and_decimals_cannot_be_integers(self):
+        with self.assertRaisesRegex(
+            excel_writer.TemplateError, "hs_code cannot be written as decimal"
+        ):
+            self.load(TEMPLATE_TOML.replace('type = "text"', 'type = "decimal"'))
+        text = TEMPLATE_TOML.replace(
+            'field = "amount"\ntype = "decimal"\nformat = "0.00"',
+            'field = "amount"\ntype = "integer"',
+        )
+        with self.assertRaisesRegex(
+            excel_writer.TemplateError, "amount cannot be written as integer"
+        ):
+            self.load(text)
+        # Numbers may be written as text, and an integer as a decimal.
+        text = TEMPLATE_TOML.replace('type = "integer"', 'type = "text"')
+        self.assertEqual(self.load(text).column[1].type, "text")
+
+    def test_sheet_name_with_characters_excel_refuses(self):
+        with self.assertRaisesRegex(excel_writer.TemplateError, "characters Excel refuses: /"):
+            self.load(TEMPLATE_TOML.replace('sheet = "Lines"', 'sheet = "Lines/2026"'))
+
     def test_format_only_on_decimal_columns(self):
         text = TEMPLATE_TOML.replace('type = "integer"', 'type = "integer"\nformat = "0"')
         with self.assertRaisesRegex(excel_writer.TemplateError, "only for decimal"):

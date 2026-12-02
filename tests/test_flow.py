@@ -297,8 +297,8 @@ class FlowTests(unittest.TestCase):
         self.assertIn("Accepted issues", report)
         self.assertIn("EMF counts the pallets", report)
 
-    def test_a_reviewed_shipment_is_not_extracted_again(self):
-        from src.flow import OUTCOME_ALREADY_REVIEWED, OUTCOME_DONE
+    def test_a_reviewed_shipment_is_reused_not_extracted_again(self):
+        from src.flow import OUTCOME_DONE
 
         self.add_pdfs()
         self.run_flow(FakeExtractor(conflict_shipment()))
@@ -306,14 +306,45 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(self.run_flow(FakeExtractor(make_shipment())).outcome, OUTCOME_DONE)
         extractor = FakeExtractor(make_shipment())
         state = self.run_flow(extractor)
-        self.assertEqual(state.outcome, OUTCOME_ALREADY_REVIEWED)
+        self.assertEqual(state.outcome, OUTCOME_DONE)
+        self.assertIn("used the reviewed", state.messages[0])
         self.assertIn("delete", state.messages[0])
         self.assertEqual(extractor.calls, [])
         self.assertEqual(len(self.saved().review), 2)  # kept
+        self.assertEqual(self.saved().invoice_total.source, "human")
         # Deleting the output folder starts over.
         shutil.rmtree(self.output_dir)
         self.assertEqual(self.run_flow(extractor).outcome, OUTCOME_DONE)
         self.assertEqual(len(extractor.calls), 1)
+
+    def test_an_xlsx_that_could_not_be_written_is_written_on_the_next_run(self):
+        from src.flow import OUTCOME_DONE, OUTCOME_WRITE_FAILED
+
+        self.add_pdfs()
+        self.run_flow(FakeExtractor(conflict_shipment()))
+        fill_in(self.output_dir, {"invoice_total": "2500", "header.gross_weight": "1240"})
+        xlsx = self.output_dir / "invoice_lines.xlsx"
+        xlsx.mkdir()  # cannot be written, like a file open in Excel on Windows
+        state = self.run_flow(FakeExtractor(make_shipment()))
+        self.assertEqual(state.outcome, OUTCOME_WRITE_FAILED)
+        self.assertIn("close it, then run extract again", state.messages[-1])
+        self.assertFalse((self.output_dir / "corrections.toml").exists())  # applied, archived
+        xlsx.rmdir()
+        extractor = FakeExtractor(make_shipment())
+        self.assertEqual(self.run_flow(extractor).outcome, OUTCOME_DONE)
+        self.assertEqual(extractor.calls, [])
+        self.assertTrue(xlsx.is_file())
+        self.assertEqual(len(self.saved().review), 2)
+
+    def test_a_failed_run_removes_the_xlsx_of_an_earlier_passing_run(self):
+        from src.flow import OUTCOME_NEEDS_REVIEW
+
+        self.add_pdfs()
+        self.run_flow(FakeExtractor(make_shipment()))
+        self.assertTrue((self.output_dir / "invoice_lines.xlsx").exists())
+        state = self.run_flow(FakeExtractor(bad_total_shipment()))
+        self.assertEqual(state.outcome, OUTCOME_NEEDS_REVIEW)
+        self.assertFalse((self.output_dir / "invoice_lines.xlsx").exists())
 
     def test_a_second_round_report_shows_the_typed_total_as_the_persons(self):
         self.add_pdfs()
