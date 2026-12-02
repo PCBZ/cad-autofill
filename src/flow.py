@@ -1,14 +1,15 @@
 """ShipmentFlow: the fixed order of the extract command.
 
-    load -> extract -> validate -+- passed -> classify -> write_csv -> done
+    load -> extract -> validate -+- passed -> classify -> write_excel -> done
                                  `- failed -> write_review -> stop for a person
     load (corrections.toml found) -> apply_corrections -> validate -> ...
-    load (already reviewed, no corrections.toml) -> stop: delete output/<shipment>/ to redo
+    load (already reviewed, no corrections.toml) -> validate -> ...  saved shipment.json, no model;
+        delete output/<shipment>/ to extract again from the PDFs
 
 Only extraction needs a model, so it is the one step passed in from outside
 (`extractor`): the extraction crew (src/crews/extraction) in main.py, a fake in tests. The other
-steps are code; the review files and corrections are src/review.py (#36). Steps that
-belong to later issues are stubs that say so: classify (#18, #19), write_csv (#11).
+steps are code; the review files and corrections are src/review.py (#36), the import
+file is src/excel_writer.py (#11). classify is a stub until #18 and #19.
 
 The Flow state is not persisted: a stopped run resumes from output/<shipment>/shipment.json.
 """
@@ -19,7 +20,7 @@ from pathlib import Path
 from crewai.flow.flow import Flow, listen, or_, router, start
 from opentelemetry.trace import Span
 
-from src import report, review, validator
+from src import excel_writer, report, review, validator
 from src.schema import Email, Shipment, ShipmentState
 from src.telemetry import RunTrace
 from src.text.pdf_text import PdfReadError, PdfText, read_pdf
@@ -30,7 +31,7 @@ OUTCOME_UNREADABLE = "unreadable"
 OUTCOME_SCANNED = "scanned"
 OUTCOME_NEEDS_REVIEW = "needs_review"
 OUTCOME_EXTRACTION_FAILED = "extraction_failed"
-OUTCOME_ALREADY_REVIEWED = "already_reviewed"
+OUTCOME_WRITE_FAILED = "write_failed"
 
 Extractor = Callable[[list[PdfText]], Shipment]
 
@@ -49,15 +50,18 @@ class ShipmentFlow(Flow[ShipmentState]):
         output_dir: Path,
         settings: dict,
         extractor: Extractor,
+        template: excel_writer.Template,
     ):
         super().__init__(suppress_flow_events=True)
         self.shipment_dir = shipment_dir
         self.output_dir = output_dir
         self.settings = settings
         self.extractor = extractor
+        self.template = template
         self.trace = RunTrace(output_dir / "trace.jsonl", shipment=shipment_dir.name)
         self.documents: list[PdfText] = []
         self.email: Email | None = None
+        self.mode = "fresh"  # fresh, resume or reviewed: set by load, read by route
         self.state.shipment_dir = str(shipment_dir)
 
     # --- load -------------------------------------------------------------------
@@ -68,6 +72,7 @@ class ShipmentFlow(Flow[ShipmentState]):
             self.output_dir.mkdir(parents=True, exist_ok=True)
             if (self.output_dir / review.CORRECTIONS).exists():
                 span.set_attribute("mode", "resume")
+                self.mode = "resume"
                 saved = self.output_dir / "shipment.json"
                 if not saved.exists():
                     return self._stop(
@@ -77,24 +82,32 @@ class ShipmentFlow(Flow[ShipmentState]):
                     saved.read_text(encoding="utf-8")
                 )
                 return
-            if self._already_reviewed():
-                # A fresh run would overwrite the person's values and the review log.
-                return self._stop(
-                    OUTCOME_ALREADY_REVIEWED,
-                    f"{self.output_dir / 'shipment.json'} has values a person gave at review; "
-                    f"to extract again from the PDFs, delete {self.output_dir} first",
+            reviewed = self._reviewed_shipment()
+            if reviewed:
+                # A fresh run would overwrite the person's values and the review log, so
+                # use them as saved: validate again and rewrite the outputs (the xlsx, if
+                # an earlier run could not write it). No model call.
+                span.set_attribute("mode", "reviewed")
+                self.mode = "reviewed"
+                self.state.shipment = reviewed
+                self.state.messages.append(
+                    f"used the reviewed {self.output_dir / 'shipment.json'}; to extract again "
+                    f"from the PDFs, delete {self.output_dir} first"
                 )
+                return
             span.set_attribute("mode", "fresh")
             self._read_inputs(span)
 
-    def _already_reviewed(self) -> bool:
+    def _reviewed_shipment(self) -> Shipment | None:
+        """The saved shipment, if a person gave values or accepted issues at review."""
         saved = self.output_dir / "shipment.json"
         if not saved.exists():
-            return False
+            return None
         try:
-            return bool(Shipment.model_validate_json(saved.read_text(encoding="utf-8")).review)
+            shipment = Shipment.model_validate_json(saved.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return False  # unreadable: nothing worth keeping, extract again
+            return None  # unreadable: nothing worth keeping, extract again
+        return shipment if shipment.review else None
 
     def _read_inputs(self, span: Span) -> None:
         pdfs = sorted(p for p in self.shipment_dir.iterdir() if p.suffix.lower() == ".pdf")
@@ -131,7 +144,7 @@ class ShipmentFlow(Flow[ShipmentState]):
     def route(self) -> str:
         if self.state.outcome:
             return "stopped"
-        return "resume" if self.state.shipment else "fresh"
+        return self.mode
 
     # --- extract ----------------------------------------------------------------
 
@@ -177,9 +190,9 @@ class ShipmentFlow(Flow[ShipmentState]):
 
     # --- validate ---------------------------------------------------------------
 
-    @router(or_(extract, apply_corrections))
+    @router(or_(extract, apply_corrections, "reviewed"))
     def validate(self) -> str:
-        if self.state.outcome:  # extract stopped
+        if self.state.outcome:  # extract or apply_corrections stopped
             return "stopped"
         with self.trace.step("validate") as span:
             tolerance = self.settings["validation"]["amount_tolerance"]
@@ -191,6 +204,8 @@ class ShipmentFlow(Flow[ShipmentState]):
     @listen("failed")
     def write_review(self) -> None:
         with self.trace.step("write_review"):
+            # An xlsx from an earlier passing run must not sit next to a failed one.
+            (self.output_dir / excel_writer.FILE_NAME).unlink(missing_ok=True)
             self._save()
             open_issues = self.state.shipment.validation.open_issues
             corrections = self.output_dir / review.CORRECTIONS
@@ -202,7 +217,7 @@ class ShipmentFlow(Flow[ShipmentState]):
                 "then run extract again",
             )
 
-    # --- classify, write_csv --------------------------------------------------
+    # --- classify, write_excel ------------------------------------------------
 
     @listen("passed")
     def classify(self) -> None:
@@ -210,14 +225,28 @@ class ShipmentFlow(Flow[ShipmentState]):
             span.set_attribute("skipped", "Jev classification is milestone M2 (issues #18, #19)")
 
     @listen(classify)
-    def write_csv(self) -> None:
-        with self.trace.step("write_csv") as span:
-            span.set_attribute("skipped", "csv_writer is issue #11")
+    def write_excel(self) -> None:
+        with self.trace.step("write_excel") as span:
             self._save()
+            path = self.output_dir / excel_writer.FILE_NAME
+            try:
+                rows = excel_writer.write_lines(self.state.shipment.lines, path, self.template)
+            except OSError as e:
+                span.set_attribute("failed", type(e).__name__)
+                return self._stop(
+                    OUTCOME_WRITE_FAILED,
+                    f"could not write {path} ({e.strerror or e}); if it is open in Excel, "
+                    "close it, then run extract again",
+                )
+            span.set_attribute("rows", rows)
+            span.set_attribute("template", self.template.meta.status)
             self.state.outcome = OUTCOME_DONE
-            self.state.messages.append(
-                f"done: {self.output_dir / 'shipment.json'} (no csv yet, issue #11)"
-            )
+            self.state.messages.append(f"done: {path} ({rows} invoice lines)")
+            if self.template.meta.status == "draft":
+                self.state.messages.append(
+                    f"{excel_writer.TEMPLATE.name} is still a draft: check its columns "
+                    "against Candata's import template before importing"
+                )
 
     # --- outputs ----------------------------------------------------------------
 
@@ -233,11 +262,24 @@ class ShipmentFlow(Flow[ShipmentState]):
 
 
 def run_extract(
-    settings: dict, shipment_dir: Path, output_dir: Path, *, extractor: Extractor
+    settings: dict,
+    shipment_dir: Path,
+    output_dir: Path,
+    *,
+    extractor: Extractor,
+    template: excel_writer.Template | None = None,
 ) -> ShipmentState:
-    """Run the extract command for one shipment folder and return the final state."""
+    """Run the extract command for one shipment folder and return the final state.
+
+    The import template is read before anything else, so a broken
+    config/excel_template.toml (excel_writer.TemplateError) costs no model call.
+    """
     flow = ShipmentFlow(
-        shipment_dir=shipment_dir, output_dir=output_dir, settings=settings, extractor=extractor
+        shipment_dir=shipment_dir,
+        output_dir=output_dir,
+        settings=settings,
+        extractor=extractor,
+        template=template or excel_writer.load_template(),
     )
     try:
         with flow.trace.step("run") as span:

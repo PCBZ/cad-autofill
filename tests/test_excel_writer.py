@@ -1,0 +1,152 @@
+"""src/excel_writer.py: the invoice-lines import xlsx and its template. No model, no Candata."""
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+sys.path.insert(0, str(HERE))
+
+import openpyxl
+
+from src import excel_writer
+from src.schema import Shipment
+from test_validator import make_shipment
+
+TEMPLATE_TOML = """\
+[meta]
+status = "draft"
+sheet = "Lines"
+
+[[column]]
+heading = "HS"
+field = "hs_code"
+type = "text"
+
+[[column]]
+heading = "No"
+field = "line_no"
+type = "integer"
+
+[[column]]
+heading = "Value"
+field = "amount"
+type = "decimal"
+format = "0.00"
+"""
+
+
+class TemplateTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "excel_template.toml"
+
+    def load(self, text: str) -> excel_writer.Template:
+        self.path.write_text(text)
+        return excel_writer.load_template(self.path)
+
+    def test_the_repo_template_loads_and_covers_every_line_field(self):
+        template = excel_writer.load_template()
+        self.assertEqual(template.meta.status, "draft")
+        self.assertEqual(
+            sorted(c.field for c in template.column),
+            sorted(excel_writer.Line.model_fields),
+        )
+
+    def test_unknown_field_is_an_error(self):
+        with self.assertRaisesRegex(excel_writer.TemplateError, "'tariff' is not a Line field"):
+            self.load(TEMPLATE_TOML.replace('"hs_code"', '"tariff"'))
+
+    def test_repeated_heading_is_an_error(self):
+        with self.assertRaisesRegex(excel_writer.TemplateError, "headings used twice: HS"):
+            self.load(TEMPLATE_TOML.replace('"No"', '"HS"'))
+
+    def test_text_fields_cannot_be_numbers_and_decimals_cannot_be_integers(self):
+        with self.assertRaisesRegex(
+            excel_writer.TemplateError, "hs_code cannot be written as decimal"
+        ):
+            self.load(TEMPLATE_TOML.replace('type = "text"', 'type = "decimal"'))
+        text = TEMPLATE_TOML.replace(
+            'field = "amount"\ntype = "decimal"\nformat = "0.00"',
+            'field = "amount"\ntype = "integer"',
+        )
+        with self.assertRaisesRegex(
+            excel_writer.TemplateError, "amount cannot be written as integer"
+        ):
+            self.load(text)
+        # Numbers may be written as text, and an integer as a decimal.
+        text = TEMPLATE_TOML.replace('type = "integer"', 'type = "text"')
+        self.assertEqual(self.load(text).column[1].type, "text")
+
+    def test_sheet_name_with_characters_excel_refuses(self):
+        with self.assertRaisesRegex(excel_writer.TemplateError, "characters Excel refuses: /"):
+            self.load(TEMPLATE_TOML.replace('sheet = "Lines"', 'sheet = "Lines/2026"'))
+
+    def test_format_only_on_decimal_columns(self):
+        text = TEMPLATE_TOML.replace('type = "integer"', 'type = "integer"\nformat = "0"')
+        with self.assertRaisesRegex(excel_writer.TemplateError, "only for decimal"):
+            self.load(text)
+
+    def test_bad_toml_and_missing_file(self):
+        with self.assertRaisesRegex(excel_writer.TemplateError, "not valid TOML"):
+            self.load("[meta\n")
+        with self.assertRaisesRegex(excel_writer.TemplateError, "cannot read"):
+            excel_writer.load_template(self.path.with_name("missing.toml"))
+
+
+class WriteTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        (root / "t.toml").write_text(TEMPLATE_TOML)
+        self.template = excel_writer.load_template(root / "t.toml")
+        self.path = root / "out" / "invoice_lines.xlsx"
+
+    def write(self, **line_changes) -> openpyxl.worksheet.worksheet.Worksheet:
+        data = make_shipment()
+        for key, value in line_changes.items():
+            data["lines"][0][key] = value
+        lines = Shipment.model_validate(data).lines
+        self.assertEqual(excel_writer.write_lines(lines, self.path, self.template), len(lines))
+        return openpyxl.load_workbook(self.path)["Lines"]
+
+    def test_headings_then_one_row_per_line_in_template_order(self):
+        sheet = self.write()
+        rows = list(sheet.iter_rows(values_only=True))
+        self.assertEqual(
+            rows, [("HS", "No", "Value"), ("7318.15", 1, 250.0), ("7318.16", 2, 2250.0)]
+        )
+
+    def test_hs_code_stays_text_with_leading_zero(self):
+        sheet = self.write(hs_code="0101.21.00")
+        cell = sheet["A2"]
+        self.assertEqual((cell.value, cell.data_type, cell.number_format), ("0101.21.00", "s", "@"))
+
+    def test_text_starting_with_equals_is_not_a_formula(self):
+        cell = self.write(hs_code="=SUM(1,2)")["A2"]
+        self.assertEqual((cell.value, cell.data_type), ("=SUM(1,2)", "s"))
+
+    def test_decimal_format_and_integer_type(self):
+        sheet = self.write()
+        self.assertEqual(sheet["C2"].number_format, "0.00")
+        self.assertIsInstance(sheet["B2"].value, int)
+
+    def test_rows_follow_line_numbers(self):
+        data = make_shipment()
+        data["lines"].reverse()
+        lines = Shipment.model_validate(data).lines
+        excel_writer.write_lines(lines, self.path, self.template)
+        sheet = openpyxl.load_workbook(self.path)["Lines"]
+        self.assertEqual([row[1] for row in sheet.iter_rows(min_row=2, values_only=True)], [1, 2])
+
+    def test_no_lines_writes_only_the_headings(self):
+        self.assertEqual(excel_writer.write_lines([], self.path, self.template), 0)
+        self.assertEqual(openpyxl.load_workbook(self.path)["Lines"].max_row, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

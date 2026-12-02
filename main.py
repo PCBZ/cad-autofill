@@ -1,7 +1,7 @@
 """cad-autofill command line.
 
     python main.py fetch                      Gmail label -> inbox/<shipment>/
-    python main.py extract inbox/<shipment>   PDFs -> shipment JSON, validation report, import csv
+    python main.py extract inbox/<shipment>   PDFs -> shipment JSON, validation report, import xlsx
     python main.py fill inbox/<shipment>      Candata: fill header, import lines, stop before submit
 
 `extract` resumes by itself after a validation failure: once every entry in
@@ -9,8 +9,10 @@ output/<shipment>/corrections.toml is filled in, running it again applies the
 corrections and validates without calling the extraction crew. To start a
 shipment over, delete output/<shipment>/.
 
-Exit codes: 0 done, 1 settings error, 2 bad arguments, 3 not implemented yet,
-4 stopped for a person (a scanned PDF, or validation issues to correct).
+Exit codes: 0 done, 1 settings error (settings.toml, excel_template.toml, the key),
+2 bad arguments, 3 not implemented yet,
+4 stopped for a person (a scanned PDF, validation issues to correct, or an output file
+that could not be written, such as an xlsx open in Excel).
 
 Settings are always read from config/settings.toml. Only the standard library
 is imported at module level, so `fill` runs on the Candata computer with
@@ -51,7 +53,7 @@ apply_switches()
 
 EXIT_SETTINGS = 1  # settings.toml missing or invalid, or the model key missing (argparse uses 2 for bad arguments)
 EXIT_NOT_IMPLEMENTED = 3
-EXIT_NEEDS_PERSON = 4  # stopped on purpose: a scanned PDF, or open validation issues
+EXIT_NEEDS_PERSON = 4  # stopped on purpose: scanned PDF, open issues, unwritable xlsx
 
 
 def load_env() -> None:
@@ -85,6 +87,7 @@ def extract(settings: dict, shipment: Path) -> int:
         return EXIT_SETTINGS
     # These import CrewAI, which fill does not need.
     from src.crews.extraction.crew import make_extractor
+    from src.excel_writer import TemplateError
     from src.flow import OUTCOME_DONE, run_extract
 
     output_dir = PROJECT_ROOT / settings["paths"]["output"] / shipment.name
@@ -92,6 +95,9 @@ def extract(settings: dict, shipment: Path) -> int:
         state = run_extract(settings, shipment, output_dir, extractor=make_extractor(settings))
     except NotImplementedError as e:
         return not_implemented(str(e))
+    except TemplateError as e:
+        print(e, file=sys.stderr)
+        return EXIT_SETTINGS
     for message in state.messages:
         print(message)
     from src.review import waiting_for_review

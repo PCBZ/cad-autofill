@@ -1,0 +1,59 @@
+# Issue #11: the invoice-lines import file excel_writer.py writes (output/<shipment>/invoice_lines.xlsx).
+# DRAFT: the headings, their order and the formats below follow our own Line fields
+# (src/schema.py), not yet Candata's template. Before the first import, check them
+# against Candata's help article "Shipment Invoice details loading via Excel/CSV
+# spreadsheets" or a blank template from the import screen, then set status = "confirmed".
+# Changing a heading, the order or a format only needs this file, not code.
+
+[meta]
+status = "draft"   # "draft" until checked against Candata's template
+sheet = "Invoice Details"
+
+# One [[column]] per column, in the order Candata expects.
+#   heading  the text in row 1
+#   field    the src.schema.Line field written below it
+#   type     text: written as text, so leading zeros and dots survive (HS codes)
+#            integer, decimal: written as numbers
+#   format   Excel number format for decimal columns (optional)
+
+[[column]]
+heading = "Line"
+field = "line_no"
+type = "integer"
+
+[[column]]
+heading = "Description"
+field = "description"
+type = "text"
+
+[[column]]
+heading = "HS Code"
+field = "hs_code"   # as printed on the invoice; not corrected (design doc, scope)
+type = "text"
+
+[[column]]
+heading = "Country of Origin"
+field = "country_of_origin"
+type = "text"
+
+[[column]]
+heading = "Quantity"
+field = "quantity"
+type = "decimal"
+
+[[column]]
+heading = "Unit"
+field = "unit"      # as on the invoice; the Candata unit code comes with Jev (#19)
+type = "text"
+
+[[column]]
+heading = "Unit Price"
+field = "unit_price"
+type = "decimal"
+format = "0.00##"
+
+[[column]]
+heading = "Amount"
+field = "amount"
+type = "decimal"
+format = "0.00"
