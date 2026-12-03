@@ -79,6 +79,9 @@ class NoFilter(SearchFilter):
         return ""
 
 
+NO_FILTER = NoFilter()  # stateless, so one shared instance is a safe default
+
+
 def search_query(since: dt.datetime | None, terms: str) -> str:
     """The `q` for messages.list: the since-date, then the filter's terms."""
     parts = [f"after:{int(since.timestamp())}"] if since else []
@@ -252,7 +255,7 @@ def run_fetch(
     root: Path,
     *,
     open_mailbox: OpenMailbox | None = None,
-    search_filter: SearchFilter | None = None,
+    search_filter: SearchFilter = NO_FILTER,
     now: dt.datetime | None = None,
 ) -> FetchResult:
     """Fetch new shipment emails; paths in settings are relative to `root`."""
@@ -281,7 +284,7 @@ def run_fetch(
     label = mailbox.label_id(gmail["label"])
     if label is None:
         raise GmailError(f"label {gmail['label']!r} does not exist in the mailbox")
-    query = search_query(since, (search_filter or NoFilter()).terms())
+    query = search_query(since, search_filter.terms())
     new = [i for i in mailbox.list_ids(label, query) if i not in state.messages]
     batch = new[-limit:]  # newest first: take the oldest, the rest wait for the next run
     left = len(new) - len(batch)
