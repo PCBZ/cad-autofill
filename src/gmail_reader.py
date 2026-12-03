@@ -1,18 +1,8 @@
-"""gmail_reader and `main.py fetch` (issue #33): Gmail label -> inbox/<shipment>/.
+"""`main.py fetch`: new emails under the Gmail label -> inbox/<YYYYMMDD>-<message id>/.
 
-One email is one shipment. For each new message under the configured label from an
-allowed sender, fetch writes inbox/<YYYYMMDD>-<message id>/ with the email's PDF
-attachments and email.json (message ID, thread ID, sender, subject, received time; the
-body is never saved). Processed message IDs are kept in output/gmail_state.json, so
-running fetch again never creates a second folder for the same message.
-
-Access is read-only (gmail.readonly): the program cannot send, delete or relabel mail.
-fetch does not ask before it searches or downloads: it only copies documents into
-inbox/, and every shipment still goes through a person later (validation review, and
-the broker before submit).
-
-The Gmail calls sit behind `Mailbox`; tests pass a fake, so no test opens a mailbox.
-Google's libraries are imported only when the real mailbox is opened.
+One email is one shipment: its PDFs and email.json (no body). Read-only access;
+processed message IDs in output/gmail_state.json, so no message is fetched twice.
+Gmail sits behind `Mailbox`, so tests use a fake.
 """
 
 import base64
@@ -35,7 +25,8 @@ SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
 # Look back this far past the newest message already seen: Gmail's `after:` is by
 # message date, and a message can arrive under the label later than its date.
 OVERLAP = dt.timedelta(days=1)
-MAX_MESSAGES = 500  # Gmail's page size; more per run is never needed
+PAGE_SIZE = 500  # Gmail's largest page for messages.list
+MAX_MESSAGES = 100  # upper bound for [gmail] max_messages; a day brings far fewer
 DEFAULT_LOG = "output/fetch_log.jsonl"
 EXPECTED_PDFS = 3  # B/L, commercial invoice, EMF
 # Characters Windows refuses in a file name, plus control characters.
@@ -365,7 +356,7 @@ def allowed_senders(gmail: dict) -> set[str]:
 
 
 def max_messages(gmail: dict) -> int:
-    limit = gmail.get("max_messages", 50)
+    limit = gmail.get("max_messages", 20)
     if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= MAX_MESSAGES:
         raise FetchSettingsError(
             f"[gmail] max_messages must be a whole number from 1 to {MAX_MESSAGES}"
@@ -398,7 +389,7 @@ class GmailApi:
                     labelIds=[label_id],
                     q=query or None,
                     pageToken=page,
-                    maxResults=MAX_MESSAGES,
+                    maxResults=PAGE_SIZE,
                 )
             )
             ids += [m["id"] for m in response.get("messages", [])]

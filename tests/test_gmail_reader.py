@@ -92,7 +92,7 @@ class FetchTests(unittest.TestCase):
                 "mailbox": MAILBOX,
                 "label": "CAD/Incoming",
                 "allowed_senders": [SENDER],
-                "max_messages": 50,
+                "max_messages": 20,
                 "merge_by_thread": False,
                 "client_file": "secrets/gmail_client.json",
                 "token_file": "secrets/gmail_token.json",
@@ -167,9 +167,10 @@ class FetchTests(unittest.TestCase):
         with self.assertRaisesRegex(FetchSettingsError, "set \\[gmail\\] mailbox"):
             self.fetch(FakeMailbox([]))
         self.settings["gmail"]["mailbox"] = MAILBOX
-        self.settings["gmail"]["max_messages"] = 0
-        with self.assertRaisesRegex(FetchSettingsError, "max_messages"):
-            self.fetch(FakeMailbox([]))
+        for bad in (0, 101):
+            self.settings["gmail"]["max_messages"] = bad
+            with self.assertRaisesRegex(FetchSettingsError, "max_messages"):
+                self.fetch(FakeMailbox([]))
         self.settings["gmail"]["max_messages"] = 5
         self.settings["gmail"]["merge_by_thread"] = True
         with self.assertRaisesRegex(NotImplementedError, "merge_by_thread"):
