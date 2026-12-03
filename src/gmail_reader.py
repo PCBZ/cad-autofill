@@ -60,15 +60,30 @@ class Mailbox(Protocol):
 
 OpenMailbox = Callable[[dict, Path, str], Mailbox]
 
-# since -> the Gmail search (`q`) for messages.list. A draft: the Windows side
-# replaces default_query with the real filter. Whatever it searches for, run_fetch
-# still checks each email's sender against allowed_senders and each PDF's contents.
-BuildQuery = Callable[[dt.datetime | None], str]
+
+class SearchFilter(Protocol):
+    """Narrows the Gmail search under the label. Implement it in its own module and
+    pass it to run_fetch; do not edit run_fetch. It only narrows: run_fetch adds the
+    since-date itself, and still checks every email's sender and PDFs."""
+
+    def terms(self) -> str:
+        """Gmail search terms, e.g. 'has:attachment filename:pdf'; '' for none."""
+        ...
 
 
-def default_query(since: dt.datetime | None) -> str:
-    """Only the date: everything under the label received after `since`."""
-    return f"after:{int(since.timestamp())}" if since else ""
+class NoFilter:
+    """The default: every email under the label after the since-date."""
+
+    def terms(self) -> str:
+        return ""
+
+
+def search_query(since: dt.datetime | None, terms: str) -> str:
+    """The `q` for messages.list: the since-date, then the filter's terms."""
+    parts = [f"after:{int(since.timestamp())}"] if since else []
+    if terms.strip():
+        parts.append(f"({terms.strip()})")
+    return " ".join(parts)
 
 
 # --- state ------------------------------------------------------------------------
@@ -236,7 +251,7 @@ def run_fetch(
     root: Path,
     *,
     open_mailbox: OpenMailbox | None = None,
-    build_query: BuildQuery = default_query,
+    search_filter: SearchFilter | None = None,
     now: dt.datetime | None = None,
 ) -> FetchResult:
     """Fetch new shipment emails; paths in settings are relative to `root`."""
@@ -265,7 +280,7 @@ def run_fetch(
     label = mailbox.label_id(gmail["label"])
     if label is None:
         raise GmailError(f"label {gmail['label']!r} does not exist in the mailbox")
-    query = build_query(since)
+    query = search_query(since, (search_filter or NoFilter()).terms())
     new = [i for i in mailbox.list_ids(label, query) if i not in state.messages]
     batch = new[-limit:]  # newest first: take the oldest, the rest wait for the next run
     left = len(new) - len(batch)
