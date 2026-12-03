@@ -62,16 +62,17 @@ OpenMailbox = Callable[[dict, Path, str], Mailbox]
 
 
 class SearchFilter(Protocol):
-    """Narrows the Gmail search under the label. Implement it in its own module and
-    pass it to run_fetch; do not edit run_fetch. It only narrows: run_fetch adds the
-    since-date itself, and still checks every email's sender and PDFs."""
+    """Narrows the Gmail search under the label. Implement it in its own module, naming
+    SearchFilter as the base class (as NoFilter does), and pass it to run_fetch; do not
+    edit run_fetch. It only narrows: run_fetch adds the since-date itself, and still
+    checks every email's sender and PDFs."""
 
     def terms(self) -> str:
         """Gmail search terms, e.g. 'has:attachment filename:pdf'; '' for none."""
         ...
 
 
-class NoFilter:
+class NoFilter(SearchFilter):
     """The default: every email under the label after the since-date."""
 
     def terms(self) -> str:
