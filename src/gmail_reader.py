@@ -69,6 +69,16 @@ class Mailbox(Protocol):
 
 OpenMailbox = Callable[[dict, Path, str], Mailbox]
 
+# since -> the Gmail search (`q`) for messages.list. A draft: the Windows side
+# replaces default_query with the real filter. Whatever it searches for, run_fetch
+# still checks each email's sender against allowed_senders and each PDF's contents.
+BuildQuery = Callable[[dt.datetime | None], str]
+
+
+def default_query(since: dt.datetime | None) -> str:
+    """Only the date: everything under the label received after `since`."""
+    return f"after:{int(since.timestamp())}" if since else ""
+
 
 # --- state ------------------------------------------------------------------------
 
@@ -235,6 +245,7 @@ def run_fetch(
     root: Path,
     *,
     open_mailbox: OpenMailbox | None = None,
+    build_query: BuildQuery = default_query,
     now: dt.datetime | None = None,
 ) -> FetchResult:
     """Fetch new shipment emails; paths in settings are relative to `root`."""
@@ -263,7 +274,7 @@ def run_fetch(
     label = mailbox.label_id(gmail["label"])
     if label is None:
         raise GmailError(f"label {gmail['label']!r} does not exist in the mailbox")
-    query = search_query(since, extra_query(gmail))
+    query = build_query(since)
     new = [i for i in mailbox.list_ids(label, query) if i not in state.messages]
     batch = new[-limit:]  # newest first: take the oldest, the rest wait for the next run
     left = len(new) - len(batch)
@@ -360,22 +371,6 @@ def max_messages(gmail: dict) -> int:
             f"[gmail] max_messages must be a whole number from 1 to {MAX_MESSAGES}"
         )
     return limit
-
-
-def extra_query(gmail: dict) -> str:
-    extra = gmail.get("extra_query", "")
-    if not isinstance(extra, str):
-        raise FetchSettingsError("[gmail] extra_query must be a Gmail search string")
-    return extra.strip()
-
-
-def search_query(since: dt.datetime | None, extra: str) -> str:
-    """The `q` for messages.list. The extra terms only narrow the search: senders and
-    PDF contents are still checked here after each message is read."""
-    terms = [f"after:{int(since.timestamp())}"] if since else []
-    if extra:
-        terms.append(f"({extra})")
-    return " ".join(terms)
 
 
 # --- the real mailbox -------------------------------------------------------------

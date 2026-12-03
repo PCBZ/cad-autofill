@@ -97,10 +97,7 @@ whether the mailbox is on Google Workspace.
 
 In Gmail, create a filter on the senders' addresses that applies the label
 (for example `CAD/Incoming`). Set the same label and the allowed senders in
-`config/settings.toml`. To narrow the search further, put Gmail search terms in
-`extra_query` (for example `has:attachment filename:pdf`). Emails it leaves out
-are not fetched and not logged. The sender check and the PDF check still run
-on every email that is fetched.
+`config/settings.toml`.
 
 ### Where the credentials go
 
