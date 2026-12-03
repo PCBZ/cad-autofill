@@ -263,7 +263,7 @@ def run_fetch(
     label = mailbox.label_id(gmail["label"])
     if label is None:
         raise GmailError(f"label {gmail['label']!r} does not exist in the mailbox")
-    query = f"after:{int(since.timestamp())}" if since else ""
+    query = search_query(since, extra_query(gmail))
     new = [i for i in mailbox.list_ids(label, query) if i not in state.messages]
     batch = new[-limit:]  # newest first: take the oldest, the rest wait for the next run
     left = len(new) - len(batch)
@@ -360,6 +360,22 @@ def max_messages(gmail: dict) -> int:
             f"[gmail] max_messages must be a whole number from 1 to {MAX_MESSAGES}"
         )
     return limit
+
+
+def extra_query(gmail: dict) -> str:
+    extra = gmail.get("extra_query", "")
+    if not isinstance(extra, str):
+        raise FetchSettingsError("[gmail] extra_query must be a Gmail search string")
+    return extra.strip()
+
+
+def search_query(since: dt.datetime | None, extra: str) -> str:
+    """The `q` for messages.list. The extra terms only narrow the search: senders and
+    PDF contents are still checked here after each message is read."""
+    terms = [f"after:{int(since.timestamp())}"] if since else []
+    if extra:
+        terms.append(f"({extra})")
+    return " ".join(terms)
 
 
 # --- the real mailbox -------------------------------------------------------------

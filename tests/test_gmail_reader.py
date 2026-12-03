@@ -16,7 +16,7 @@ sys.path.insert(0, str(HERE.parent))
 
 import main
 from src import gmail_reader
-from src.gmail_reader import FetchSettingsError, GmailError, run_fetch
+from src.gmail_reader import FetchSettingsError, GmailError, run_fetch, search_query
 from src.schema import Email
 
 MAILBOX = "cad@broker.example"
@@ -209,6 +209,22 @@ class FetchTests(unittest.TestCase):
         mailbox.attachment = lambda message_id, attachment_id: b"<html>"
         result = self.fetch(mailbox)
         self.assertIn("bl.pdf does not look like a PDF", "\n".join(result.messages))
+
+    def test_extra_query_is_added_to_the_search(self):
+        self.settings["gmail"]["extra_query"] = " has:attachment filename:pdf "
+        mailbox = FakeMailbox([message("a1", day=20)])
+        self.fetch(mailbox)
+        self.assertEqual(mailbox.queries, ["(has:attachment filename:pdf)"])
+        since = NOW - dt.timedelta(days=1)
+        self.assertEqual(
+            search_query(since, "from:a@x.example OR from:b@x.example"),
+            f"after:{int(since.timestamp())} (from:a@x.example OR from:b@x.example)",
+        )
+
+    def test_extra_query_must_be_a_string(self):
+        self.settings["gmail"]["extra_query"] = ["has:attachment"]
+        with self.assertRaisesRegex(FetchSettingsError, "extra_query"):
+            self.fetch(FakeMailbox([]))
 
     def test_max_messages_takes_the_oldest_and_keeps_the_window(self):
         self.settings["gmail"]["max_messages"] = 2
