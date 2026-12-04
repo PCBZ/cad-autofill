@@ -1,5 +1,7 @@
 # cad-autofill
 
+[![codecov](https://codecov.io/gh/PCBZ/cad-autofill/graph/badge.svg)](https://codecov.io/gh/PCBZ/cad-autofill)
+
 Fills Candata CAD entries from B/L, commercial invoice and EMF documents
 received by email: Gmail intake, AI extraction, a generated invoice-lines
 Excel import, and RPA that types the shipment header into the Candata Global
@@ -177,6 +179,24 @@ interpreter; without activating, use `.venv/bin/python` or
 `OTEL_SDK_DISABLED` (it would also switch off the program's own local run trace). To see
 that no outside connection is attempted, run
 `python tools/check_crewai_offline.py` (needs `requirements-extract.txt`).
+
+### Tests
+
+```bash
+python -m pip install -r requirements-test.txt
+```
+
+```bash
+python -m coverage run -m unittest discover -s tests
+```
+
+```bash
+python -m coverage report
+```
+
+Tests use fakes, never real Gmail or model calls. CI runs them on Windows and
+uploads coverage to [Codecov](https://codecov.io/gh/PCBZ/cad-autofill), which
+comments on each pull request.
 
 ## Step 0: check that Candata's controls can be automated
 

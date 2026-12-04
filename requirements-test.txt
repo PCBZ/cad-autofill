@@ -2,3 +2,4 @@
 -r requirements-fill.txt
 -r requirements-gmail-test.txt
 -r requirements-extract.txt  # the Flow tests need CrewAI (they use a fake extractor, no API)
+coverage>=7.6  # CI measures coverage and uploads it to Codecov
