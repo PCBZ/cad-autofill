@@ -96,6 +96,7 @@ def search_query(since: dt.datetime | None, terms: str) -> str:
 class Processed(Strict):
     folder: str
     fetched: dt.datetime
+    thread_id: str | None = None  # None in a state file written before merge_by_thread
 
 
 class GmailState(Strict):
@@ -105,6 +106,11 @@ class GmailState(Strict):
 
     def since(self) -> dt.datetime | None:
         return self.newest_received - OVERLAP if self.newest_received else None
+
+    def thread_folder(self, thread_id: str) -> str | None:
+        """The folder the thread's latest fetched email went to, if any."""
+        folders = [p.folder for p in self.messages.values() if p.thread_id == thread_id]
+        return folders[-1] if folders else None
 
 
 def load_state(path: Path, mailbox: str) -> GmailState:
@@ -150,15 +156,29 @@ class Found:
     def folder_name(self) -> str:
         return f"{self.email.received:%Y%m%d}-{self.email.message_id}"
 
-    def flags(self) -> list[str]:
-        flags = []
-        if not self.pdfs:
-            flags.append("no PDF attachment")
-        elif len(self.pdfs) != EXPECTED_PDFS:
-            flags.append(f"{len(self.pdfs)} PDFs, expected {EXPECTED_PDFS}")
-        if self.others:
-            flags.append("other attachments not opened: " + ", ".join(self.others))
-        return flags
+
+def file_flags(pdfs: int, others: list[str]) -> list[str]:
+    """Flags about a shipment's files: its PDF count and attachments not opened."""
+    flags = []
+    if not pdfs:
+        flags.append("no PDF attachment")
+    elif pdfs != EXPECTED_PDFS:
+        flags.append(f"{pdfs} PDFs, expected {EXPECTED_PDFS}")
+    if others:
+        flags.append("other attachments not opened: " + ", ".join(others))
+    return flags
+
+
+def pdf_count(folder: Path) -> int:
+    return sum(1 for p in folder.iterdir() if p.suffix.lower() == ".pdf")
+
+
+def group_by_thread(found: list[Found]) -> list[list[Found]]:
+    """The emails of each thread together, threads in order of their oldest email."""
+    groups: dict[str, list[Found]] = {}
+    for item in found:
+        groups.setdefault(item.email.thread_id, []).append(item)
+    return list(groups.values())
 
 
 def parse_message(message: dict) -> Found:
@@ -215,30 +235,93 @@ def decode(data: str) -> bytes:
     return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4))
 
 
-def save_shipment(mailbox: Mailbox, found: Found, inbox: Path) -> tuple[Path, list[str]]:
-    """Write the folder (via a partial folder, so a failed run leaves no half shipment);
-    return it with any flags about the files."""
-    final = inbox / found.folder_name
-    partial = inbox / f".partial-{found.folder_name}"
+def save_shipment(
+    mailbox: Mailbox, items: list[Found], inbox: Path, existing: Path | None = None
+) -> tuple[Path, list[str]]:
+    """Write a shipment folder for `items` (one email, or a thread's emails), or add their
+    PDFs to the `existing` folder; return it with any flags about the files.
+
+    The folder is built under a partial name and swapped in at the end, so a failed run
+    leaves the old folder or none, never half of one."""
+    final = existing or inbox / items[0].folder_name
+    partial = inbox / f".partial-{final.name}"
     shutil.rmtree(partial, ignore_errors=True)
-    partial.mkdir(parents=True)
+    if existing:
+        shutil.copytree(existing, partial)
+        email = Email.model_validate_json((partial / "email.json").read_text(encoding="utf-8"))
+        message_ids = email.message_ids or [email.message_id]
+    else:
+        partial.mkdir(parents=True)
+        email, message_ids = items[0].email, []
     flags = []
-    used: set[str] = set()
-    for index, pdf in enumerate(found.pdfs, start=1):
-        data = (
-            decode(pdf.data)
-            if pdf.data
-            else mailbox.attachment(found.email.message_id, pdf.attachment_id)
-        )
-        name = safe_name(pdf.filename, index, used)
-        if not data.startswith(b"%PDF"):
-            flags.append(f"{name} does not look like a PDF")
-        (partial / name).write_bytes(data)
+    used = {p.name.lower() for p in partial.iterdir()}
+    index = pdf_count(partial)
+    for item in items:
+        for pdf in item.pdfs:
+            index += 1
+            data = (
+                decode(pdf.data)
+                if pdf.data
+                else mailbox.attachment(item.email.message_id, pdf.attachment_id)
+            )
+            name = safe_name(pdf.filename, index, used)
+            if not data.startswith(b"%PDF"):
+                flags.append(f"{name} does not look like a PDF")
+            (partial / name).write_bytes(data)
+        message_ids.append(item.email.message_id)
+    email = email.model_copy(update={"message_ids": message_ids})
     (partial / "email.json").write_text(
-        found.email.model_dump_json(indent=2, by_alias=True), encoding="utf-8"
+        email.model_dump_json(indent=2, by_alias=True), encoding="utf-8"
     )
-    partial.replace(final)
+    if existing:
+        old = inbox / f".old-{final.name}"
+        shutil.rmtree(old, ignore_errors=True)
+        final.replace(old)
+        partial.replace(final)
+        shutil.rmtree(old)
+    else:
+        partial.replace(final)
     return final, flags
+
+
+@dataclass
+class Placed:
+    folder: Path
+    flags: list[str]
+    added: int | None  # PDFs added to an existing folder; None for a new folder
+    saved: bool  # False when an unknown folder of that name was already there
+
+
+def place_shipment(
+    mailbox: Mailbox,
+    group: list[Found],
+    state: GmailState,
+    inbox: Path,
+    output: Path,
+    *,
+    merge: bool,
+) -> Placed:
+    """Save one email, or a thread's new emails, where they belong: added to the thread's
+    folder while it is not extracted yet, otherwise in a new folder."""
+    flags = []
+    others = [name for item in group for name in item.others]
+    target = state.thread_folder(group[0].email.thread_id) if merge else None
+    existing = inbox / target if target and (inbox / target).is_dir() else None
+    if existing and (output / existing.name).exists():
+        flags.append(f"follow-up to {existing.name}, which was already extracted; a person decides")
+        existing = None
+    if existing:
+        folder, problems = save_shipment(mailbox, group, inbox, existing)
+        added = sum(len(item.pdfs) for item in group)
+    else:
+        folder, added = inbox / group[0].folder_name, None
+        if folder.exists():
+            problems = ["folder already existed, left as it was"]
+            return Placed(
+                folder, file_flags(pdf_count(folder), others) + flags + problems, None, False
+            )
+        folder, problems = save_shipment(mailbox, group, inbox)
+    return Placed(folder, file_flags(pdf_count(folder), others) + flags + problems, added, True)
 
 
 # --- settings --------------------------------------------------------------------
@@ -259,6 +342,13 @@ def allowed_senders(gmail: dict) -> set[str]:
     if not isinstance(senders, list) or not all(isinstance(s, str) for s in senders):
         raise FetchSettingsError("[gmail] allowed_senders must be a list of addresses")
     return {s.strip().casefold() for s in senders if s.strip()}
+
+
+def merge_by_thread(gmail: dict) -> bool:
+    merge = gmail.get("merge_by_thread", False)
+    if not isinstance(merge, bool):
+        raise FetchSettingsError("[gmail] merge_by_thread must be true or false")
+    return merge
 
 
 def max_messages(gmail: dict) -> int:
@@ -435,11 +525,7 @@ def run_fetch(
     gmail = settings["gmail"]
     now = now or dt.datetime.now(dt.UTC)
     result = FetchResult()
-    if gmail.get("merge_by_thread", False):
-        raise NotImplementedError(
-            "merge_by_thread = true is not implemented yet; set it to false in "
-            "config/settings.toml (one email is one shipment)"
-        )
+    merge = merge_by_thread(gmail)
     address = mailbox_address(gmail)
     senders = allowed_senders(gmail)
     if not senders:
@@ -468,25 +554,28 @@ def run_fetch(
 
     log = Log(root / gmail.get("log_file", DEFAULT_LOG), now)
     inbox = root / settings["paths"]["inbox"]
+    output = root / settings["paths"]["output"]
     for item in skipped:
         log.write(item, "skipped", reason="sender not in allowed_senders")
-    for item in found:
-        folder = inbox / item.folder_name
-        if folder.exists():
-            flags = ["folder already existed, left as it was"]
-        else:
-            folder, flags = save_shipment(mailbox, item, inbox)
+    groups = group_by_thread(found) if merge else [[item] for item in found]
+    for group in groups:
+        placed = place_shipment(mailbox, group, state, inbox, output, merge=merge)
+        folder, flags, added = placed.folder, placed.flags, placed.added
+        if placed.saved:
             result.folders.append(folder)
-        flags = item.flags() + flags
-        state.messages[item.email.message_id] = Processed(folder=folder.name, fetched=now)
+        for item in group:
+            state.messages[item.email.message_id] = Processed(
+                folder=folder.name, fetched=now, thread_id=item.email.thread_id
+            )
+            log.write(item, "fetched", folder=folder.name, flags=flags)
         save_state(state_path, state)
-        log.write(item, "fetched", folder=folder.name, flags=flags)
-        result.messages.append(
-            f"fetched {folder.relative_to(root)} ({len(item.pdfs)} PDF"
-            + ("" if len(item.pdfs) == 1 else "s")
-            + ")"
-            + ("; flagged: " + "; ".join(flags) if flags else "")
-        )
+        count = pdf_count(folder)
+        summary = f"{count} PDF" + ("" if count == 1 else "s")
+        if added is None:
+            line = f"fetched {folder.relative_to(root)} ({summary})"
+        else:
+            line = f"added {added} PDF(s) to {folder.relative_to(root)} ({summary} now)"
+        result.messages.append(line + ("; flagged: " + "; ".join(flags) if flags else ""))
     if left == 0 and newest and (state.newest_received is None or newest > state.newest_received):
         state.newest_received = newest
     save_state(state_path, state)

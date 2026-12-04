@@ -33,7 +33,14 @@ def b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).decode().rstrip("=")
 
 
-def message(message_id, *, sender=SENDER, day=20, attachments=("bl.pdf", "ci.pdf", "emf.pdf")):
+def message(
+    message_id,
+    *,
+    sender=SENDER,
+    day=20,
+    attachments=("bl.pdf", "ci.pdf", "emf.pdf"),
+    thread=None,
+):
     """A users.messages.get(format=full) answer. Odd attachments come inline, even ones
     by attachment ID, as Gmail does for small and large bodies."""
     parts = [{"mimeType": "text/plain", "filename": "", "body": {"size": 5, "data": b64(b"hello")}}]
@@ -47,7 +54,7 @@ def message(message_id, *, sender=SENDER, day=20, attachments=("bl.pdf", "ci.pdf
         parts.append({"mimeType": mime, "filename": name, "body": body})
     return {
         "id": message_id,
-        "threadId": f"t-{message_id}",
+        "threadId": thread or f"t-{message_id}",
         "internalDate": ms(day),
         "payload": {
             "mimeType": "multipart/mixed",
@@ -172,8 +179,8 @@ class FetchTests(unittest.TestCase):
             with self.assertRaisesRegex(FetchSettingsError, "max_messages"):
                 self.fetch(FakeMailbox([]))
         self.settings["gmail"]["max_messages"] = 5
-        self.settings["gmail"]["merge_by_thread"] = True
-        with self.assertRaisesRegex(NotImplementedError, "merge_by_thread"):
+        self.settings["gmail"]["merge_by_thread"] = "yes"
+        with self.assertRaisesRegex(FetchSettingsError, "merge_by_thread"):
             self.fetch(FakeMailbox([]))
 
     def test_missing_label_is_a_gmail_error(self):
@@ -271,6 +278,114 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in (self.root / "inbox").iterdir()), ["20261120-a1"])
 
 
+class MergeByThreadTests(FetchTests):
+    """merge_by_thread = true: a thread's emails become one shipment. Inherits every
+    FetchTests test, so one-email shipments are also checked with merging on."""
+
+    def setUp(self):
+        super().setUp()
+        self.settings["gmail"]["merge_by_thread"] = True
+
+    def folder(self, name):
+        return self.root / "inbox" / name
+
+    def pdfs(self, name):
+        return sorted(p.name for p in self.folder(name).glob("*.pdf"))
+
+    def email(self, name):
+        return json.loads((self.folder(name) / "email.json").read_text())
+
+    def test_a_thread_in_one_run_is_one_folder(self):
+        mailbox = FakeMailbox(
+            [
+                message("a1", day=20, attachments=("bl.pdf", "ci.pdf"), thread="t1"),
+                message("b2", day=21, attachments=("emf.pdf",), thread="t1"),
+                message("c3", day=21),
+            ]
+        )
+        result = self.fetch(mailbox)
+        self.assertEqual(
+            sorted(p.name for p in (self.root / "inbox").iterdir()),
+            ["20261120-a1", "20261121-c3"],
+        )
+        self.assertEqual(self.pdfs("20261120-a1"), ["bl.pdf", "ci.pdf", "emf.pdf"])
+        self.assertEqual(self.email("20261120-a1")["message_ids"], ["a1", "b2"])
+        self.assertEqual(self.email("20261120-a1")["message_id"], "a1")
+        self.assertEqual(self.email("20261121-c3")["message_ids"], ["c3"])
+        text = "\n".join(result.messages)
+        self.assertIn(f"fetched {Path('inbox', '20261120-a1')} (3 PDFs)", text)
+        self.assertNotIn("expected 3", text)
+        messages = self.state()["messages"]
+        self.assertEqual(messages["b2"]["folder"], "20261120-a1")
+        self.assertEqual(messages["b2"]["thread_id"], "t1")
+        self.assertEqual([r["folder"] for r in self.log()], ["20261120-a1"] * 2 + ["20261121-c3"])
+
+        again = self.fetch(mailbox)
+        self.assertEqual(len(list((self.root / "inbox").iterdir())), 2)
+        self.assertIn("no new shipment emails", again.messages)
+
+    def test_a_later_email_is_added_before_extract_and_a_follow_up_after(self):
+        mailbox = FakeMailbox(
+            [message("a1", day=20, attachments=("bl.pdf", "ci.pdf"), thread="t1")]
+        )
+        first = self.fetch(mailbox)
+        self.assertIn("2 PDFs, expected 3", "\n".join(first.messages))
+
+        # the second email arrives before anyone runs extract: added to the folder
+        mailbox.messages["b2"] = message("b2", day=21, attachments=("ci.pdf",), thread="t1")
+        second = self.fetch(mailbox)
+        self.assertEqual(self.pdfs("20261120-a1"), ["bl.pdf", "ci-2.pdf", "ci.pdf"])
+        self.assertEqual(self.email("20261120-a1")["message_ids"], ["a1", "b2"])
+        self.assertEqual(second.folders, [self.folder("20261120-a1")])
+        self.assertIn(
+            f"added 1 PDF(s) to {Path('inbox', '20261120-a1')} (3 PDFs now)",
+            "\n".join(second.messages),
+        )
+        self.assertEqual(sorted(p.name for p in (self.root / "inbox").iterdir()), ["20261120-a1"])
+
+        # extract has run: a third email leaves the shipment alone and gets its own folder
+        (self.root / "output" / "20261120-a1").mkdir(parents=True)
+        mailbox.messages["c3"] = message("c3", day=22, attachments=("emf.pdf",), thread="t1")
+        third = self.fetch(mailbox)
+        self.assertEqual(self.pdfs("20261120-a1"), ["bl.pdf", "ci-2.pdf", "ci.pdf"])
+        self.assertEqual(self.email("20261120-a1")["message_ids"], ["a1", "b2"])
+        self.assertEqual(self.pdfs("20261122-c3"), ["emf.pdf"])
+        self.assertIn(
+            "follow-up to 20261120-a1, which was already extracted; a person decides",
+            "\n".join(third.messages),
+        )
+        self.assertEqual(self.log()[-1]["folder"], "20261122-c3")
+
+        # a fourth email in the thread joins the follow-up, which is not extracted yet
+        mailbox.messages["d4"] = message("d4", day=23, attachments=("bl.pdf",), thread="t1")
+        self.fetch(mailbox)
+        self.assertEqual(self.email("20261122-c3")["message_ids"], ["c3", "d4"])
+        self.assertFalse(list((self.root / "inbox").glob(".*")))  # no partial or old folders
+
+    def test_an_older_email_json_without_message_ids(self):
+        mailbox = FakeMailbox([message("a1", day=20, attachments=("bl.pdf",), thread="t1")])
+        self.fetch(mailbox)
+        path = self.folder("20261120-a1") / "email.json"
+        record = json.loads(path.read_text())
+        del record["message_ids"]
+        path.write_text(json.dumps(record))
+        mailbox.messages["b2"] = message("b2", day=21, attachments=("ci.pdf",), thread="t1")
+        self.fetch(mailbox)
+        self.assertEqual(self.email("20261120-a1")["message_ids"], ["a1", "b2"])
+
+    def test_without_merge_a_thread_stays_one_folder_per_email(self):
+        self.settings["gmail"]["merge_by_thread"] = False
+        mailbox = FakeMailbox(
+            [message("a1", day=20, thread="t1"), message("b2", day=21, thread="t1")]
+        )
+        self.fetch(mailbox)
+        self.assertEqual(
+            sorted(p.name for p in (self.root / "inbox").iterdir()),
+            ["20261120-a1", "20261121-b2"],
+        )
+        self.assertEqual(self.email("20261121-b2")["message_ids"], ["b2"])
+
+
 class SafeNameTests(unittest.TestCase):
     def name(self, raw, used=None):
         return gmail_reader.safe_name(raw, 1, set() if used is None else used)
@@ -304,7 +419,6 @@ class MainFetchTests(unittest.TestCase):
         self.assertEqual(
             (code, err.strip()), (main.EXIT_GMAIL, "Gmail refused a request (HTTP 403)")
         )
-        self.assertEqual(self.run_main(NotImplementedError("x"))[0], main.EXIT_NOT_IMPLEMENTED)
         self.assertEqual(self.run_main([gmail_reader.FetchResult(messages=["done"])])[0], 0)
 
 

@@ -47,6 +47,9 @@ class Email(Strict):
     sender: str = Field(alias="from")
     subject: str = ""
     received: dt.datetime
+    # Every message in the shipment, oldest first: more than one when merge_by_thread
+    # collected a thread's emails. Empty in an email.json written before this field.
+    message_ids: list[str] = Field(default_factory=list)
 
 
 class Header(Strict):
