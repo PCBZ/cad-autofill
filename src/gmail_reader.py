@@ -241,119 +241,6 @@ def save_shipment(mailbox: Mailbox, found: Found, inbox: Path) -> tuple[Path, li
     return final, flags
 
 
-# --- the fetch command ------------------------------------------------------------
-
-
-@dataclass
-class FetchResult:
-    messages: list[str] = field(default_factory=list)
-    folders: list[Path] = field(default_factory=list)
-
-
-def run_fetch(
-    settings: dict,
-    root: Path,
-    *,
-    open_mailbox: OpenMailbox | None = None,
-    search_filter: SearchFilter = NO_FILTER,
-    now: dt.datetime | None = None,
-) -> FetchResult:
-    """Fetch new shipment emails; paths in settings are relative to `root`."""
-    gmail = settings["gmail"]
-    open_mailbox = open_mailbox or open_gmail
-    now = now or dt.datetime.now(dt.UTC)
-    result = FetchResult()
-    if gmail.get("merge_by_thread", False):
-        raise NotImplementedError(
-            "merge_by_thread = true is not implemented yet; set it to false in "
-            "config/settings.toml (one email is one shipment)"
-        )
-    address = mailbox_address(gmail)
-    senders = allowed_senders(gmail)
-    if not senders:
-        result.messages.append(
-            "allowed_senders in config/settings.toml is empty, so nothing is fetched"
-        )
-        return result
-    limit = max_messages(gmail)
-    state_path = root / gmail["state_file"]
-    state = load_state(state_path, address)
-    since = state.since()
-
-    mailbox = open_mailbox(settings, root, address)
-    label = mailbox.label_id(gmail["label"])
-    if label is None:
-        raise GmailError(f"label {gmail['label']!r} does not exist in the mailbox")
-    query = search_query(since, search_filter.terms())
-    new = [i for i in mailbox.list_ids(label, query) if i not in state.messages]
-    batch = new[-limit:]  # newest first: take the oldest, the rest wait for the next run
-    left = len(new) - len(batch)
-    found, skipped = [], []
-    for message_id in reversed(batch):
-        item = parse_message(mailbox.message(message_id))
-        (found if item.email.sender in senders else skipped).append(item)
-    newest = max((f.email.received for f in found + skipped), default=None)
-
-    log = Log(root / gmail.get("log_file", DEFAULT_LOG), now)
-    inbox = root / settings["paths"]["inbox"]
-    for item in skipped:
-        log.write(item, "skipped", reason="sender not in allowed_senders")
-    for item in found:
-        folder = inbox / item.folder_name
-        if folder.exists():
-            flags = ["folder already existed, left as it was"]
-        else:
-            folder, flags = save_shipment(mailbox, item, inbox)
-            result.folders.append(folder)
-        flags = item.flags() + flags
-        state.messages[item.email.message_id] = Processed(folder=folder.name, fetched=now)
-        save_state(state_path, state)
-        log.write(item, "fetched", folder=folder.name, flags=flags)
-        result.messages.append(
-            f"fetched {folder.relative_to(root)} ({len(item.pdfs)} PDF"
-            + ("" if len(item.pdfs) == 1 else "s")
-            + ")"
-            + ("; flagged: " + "; ".join(flags) if flags else "")
-        )
-    if left == 0 and newest and (state.newest_received is None or newest > state.newest_received):
-        state.newest_received = newest
-    save_state(state_path, state)
-
-    if skipped:
-        result.messages.append(
-            f"skipped {len(skipped)} email(s) from senders not in allowed_senders; "
-            f"see {log.path.relative_to(root)}"
-        )
-    if left:
-        result.messages.append(f"{left} more new email(s) than max_messages; run fetch again")
-    if not found:
-        result.messages.append("no new shipment emails")
-    for folder in result.folders:
-        result.messages.append(f"next: python main.py extract {folder.relative_to(root)}")
-    return result
-
-
-class Log:
-    """output/fetch_log.jsonl: one line per message fetched or skipped (no subjects)."""
-
-    def __init__(self, path: Path, now: dt.datetime):
-        self.path = path
-        self.now = now
-
-    def write(self, item: Found, action: str, **details) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        record = {
-            "at": self.now.isoformat(),
-            "message_id": item.email.message_id,
-            "sender": item.email.sender,
-            "received": item.email.received.isoformat(),
-            "action": action,
-            **details,
-        }
-        with self.path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(record) + "\n")
-
-
 # --- settings --------------------------------------------------------------------
 
 
@@ -504,3 +391,115 @@ def open_gmail(settings: dict, root: Path, address: str) -> GmailApi:
     except OSError:
         pass
     return api
+
+
+# --- the fetch command ------------------------------------------------------------
+
+
+@dataclass
+class FetchResult:
+    messages: list[str] = field(default_factory=list)
+    folders: list[Path] = field(default_factory=list)
+
+
+class Log:
+    """output/fetch_log.jsonl: one line per message fetched or skipped (no subjects)."""
+
+    def __init__(self, path: Path, now: dt.datetime):
+        self.path = path
+        self.now = now
+
+    def write(self, item: Found, action: str, **details) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        record = {
+            "at": self.now.isoformat(),
+            "message_id": item.email.message_id,
+            "sender": item.email.sender,
+            "received": item.email.received.isoformat(),
+            "action": action,
+            **details,
+        }
+        with self.path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(record) + "\n")
+
+
+def run_fetch(
+    settings: dict,
+    root: Path,
+    *,
+    open_mailbox: OpenMailbox = open_gmail,
+    search_filter: SearchFilter = NO_FILTER,
+    now: dt.datetime | None = None,
+) -> FetchResult:
+    """Fetch new shipment emails; paths in settings are relative to `root`."""
+    gmail = settings["gmail"]
+    now = now or dt.datetime.now(dt.UTC)
+    result = FetchResult()
+    if gmail.get("merge_by_thread", False):
+        raise NotImplementedError(
+            "merge_by_thread = true is not implemented yet; set it to false in "
+            "config/settings.toml (one email is one shipment)"
+        )
+    address = mailbox_address(gmail)
+    senders = allowed_senders(gmail)
+    if not senders:
+        result.messages.append(
+            "allowed_senders in config/settings.toml is empty, so nothing is fetched"
+        )
+        return result
+    limit = max_messages(gmail)
+    state_path = root / gmail["state_file"]
+    state = load_state(state_path, address)
+    since = state.since()
+
+    mailbox = open_mailbox(settings, root, address)
+    label = mailbox.label_id(gmail["label"])
+    if label is None:
+        raise GmailError(f"label {gmail['label']!r} does not exist in the mailbox")
+    query = search_query(since, search_filter.terms())
+    new = [i for i in mailbox.list_ids(label, query) if i not in state.messages]
+    batch = new[-limit:]  # newest first: take the oldest, the rest wait for the next run
+    left = len(new) - len(batch)
+    found, skipped = [], []
+    for message_id in reversed(batch):
+        item = parse_message(mailbox.message(message_id))
+        (found if item.email.sender in senders else skipped).append(item)
+    newest = max((f.email.received for f in found + skipped), default=None)
+
+    log = Log(root / gmail.get("log_file", DEFAULT_LOG), now)
+    inbox = root / settings["paths"]["inbox"]
+    for item in skipped:
+        log.write(item, "skipped", reason="sender not in allowed_senders")
+    for item in found:
+        folder = inbox / item.folder_name
+        if folder.exists():
+            flags = ["folder already existed, left as it was"]
+        else:
+            folder, flags = save_shipment(mailbox, item, inbox)
+            result.folders.append(folder)
+        flags = item.flags() + flags
+        state.messages[item.email.message_id] = Processed(folder=folder.name, fetched=now)
+        save_state(state_path, state)
+        log.write(item, "fetched", folder=folder.name, flags=flags)
+        result.messages.append(
+            f"fetched {folder.relative_to(root)} ({len(item.pdfs)} PDF"
+            + ("" if len(item.pdfs) == 1 else "s")
+            + ")"
+            + ("; flagged: " + "; ".join(flags) if flags else "")
+        )
+    if left == 0 and newest and (state.newest_received is None or newest > state.newest_received):
+        state.newest_received = newest
+    save_state(state_path, state)
+
+    if skipped:
+        result.messages.append(
+            f"skipped {len(skipped)} email(s) from senders not in allowed_senders; "
+            f"see {log.path.relative_to(root)}"
+        )
+    if left:
+        result.messages.append(f"{left} more new email(s) than max_messages; run fetch again")
+    if not found:
+        result.messages.append("no new shipment emails")
+    for folder in result.folders:
+        result.messages.append(f"next: python main.py extract {folder.relative_to(root)}")
+    return result
