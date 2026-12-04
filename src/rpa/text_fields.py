@@ -20,10 +20,11 @@ person to review, and never saves or submits.
 """
 
 import math
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from src.rpa.keystrokes import chunk_keys as _chunk_keys
+from src.rpa.keystrokes import escape_for_type_keys
 from src.rpa.locate import FieldCheckError, View, resolve_control
 from src.rpa.safety import SafetyGuard
 
@@ -31,27 +32,10 @@ TEXT_FIELD_TYPES = {"text", "integer", "decimal"}
 
 GROSS_WEIGHT_DECIMALS = 2  # NOT yet confirmed with the Candata user
 
-_SPECIAL_KEYS = set("+^%~(){}")
-_KEY_TOKEN_RE = re.compile(r"\{.\}|.")
-
 
 class FillError(RuntimeError):
     """Raised when a field cannot be safely filled or verified. A stop, not a
     guess: the run ends here and a person looks."""
-
-
-def escape_for_type_keys(text: str) -> str:
-    """Escape pywinauto `type_keys`'s special characters (`+^%~(){}`) by
-    wrapping each one in braces, so they are typed literally."""
-    return "".join(f"{{{ch}}}" if ch in _SPECIAL_KEYS else ch for ch in text)
-
-
-def _chunk_keys(escaped: str, chunk_size: int) -> list[str]:
-    """Split already-escaped text into pieces of about `chunk_size` characters
-    each, without ever splitting one `{X}` escape token across two pieces
-    (which would send pywinauto an unterminated, malformed token)."""
-    tokens = _KEY_TOKEN_RE.findall(escaped)
-    return ["".join(tokens[i : i + chunk_size]) for i in range(0, len(tokens), chunk_size)]
 
 
 def format_value(value: object, field_type: str, *, decimals: int = GROSS_WEIGHT_DECIMALS) -> str:
