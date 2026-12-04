@@ -122,6 +122,7 @@ def fill_autocomplete_field(
     if len(exact) > 1:
         raise FillError(f"{field_name}: more than one exact candidate match for {text!r}")
 
+    guard.check_focus()
     actions.select_candidate(exact[0])
     guard.check()
 

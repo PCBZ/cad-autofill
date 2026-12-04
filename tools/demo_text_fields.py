@@ -147,7 +147,12 @@ def main(argv=None) -> int:
                     )
                     results.append((name, status.upper()))
                 except FillError as exc:
+                    # A fill failure is a stop, not "try the next field": later
+                    # fields are reported skipped, not attempted.
                     results.append((name, f"FAIL: {exc}"))
+                    remaining = field_names[field_names.index(name) + 1 :]
+                    results.extend((n, "SKIP: a previous field failed") for n in remaining)
+                    break
     except StopRun as exc:
         print(f"Stopped: {exc}")
         return 4

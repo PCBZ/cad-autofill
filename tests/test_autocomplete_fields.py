@@ -185,20 +185,27 @@ class FillAutocompleteFieldTests(unittest.TestCase):
 
     def test_read_back_mismatch_stops(self):
         box = FakeBox(candidates=["USD"])
-        box.override_read_back = "something else"
         control = FakeCtrl("Carrier", "Edit")
 
-        # bypass the normal selected_candidate read-back path to simulate
-        # Candata showing something unexpected after selection
+        # Only the read AFTER selection is forced to mismatch: the initial read
+        # (the existing-value check) still sees the normal, empty box, so this
+        # test actually exercises the final comparison, not the earlier check
+        # for a pre-existing value -- and would fail if that comparison were
+        # ever removed, since `selected` proves selection happened first.
+        selected = []
+
         def select_candidate(candidate):
-            pass
+            selected.append(candidate)
 
         actions = box.actions()
         actions.select_candidate = select_candidate
+        actions.read_value = lambda ctrl: "something else" if selected else box.value
+
         with self.assertRaises(FillError):
             fill_autocomplete_field(
                 "carrier_code", autocomplete_field(), "USD", root(control), guard(), actions
             )
+        self.assertTrue(selected)
 
     def test_no_control_found_stops(self):
         box = FakeBox(candidates=["USD"])
