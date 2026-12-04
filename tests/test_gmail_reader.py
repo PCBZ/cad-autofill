@@ -93,7 +93,6 @@ class FetchTests(unittest.TestCase):
                 "label": "CAD/Incoming",
                 "allowed_senders": [SENDER],
                 "max_messages": 20,
-                "merge_by_thread": False,
                 "client_file": "secrets/gmail_client.json",
                 "token_file": "secrets/gmail_token.json",
                 "state_file": "output/gmail_state.json",
@@ -171,10 +170,6 @@ class FetchTests(unittest.TestCase):
             self.settings["gmail"]["max_messages"] = bad
             with self.assertRaisesRegex(FetchSettingsError, "max_messages"):
                 self.fetch(FakeMailbox([]))
-        self.settings["gmail"]["max_messages"] = 5
-        self.settings["gmail"]["merge_by_thread"] = True
-        with self.assertRaisesRegex(NotImplementedError, "merge_by_thread"):
-            self.fetch(FakeMailbox([]))
 
     def test_missing_label_is_a_gmail_error(self):
         with self.assertRaisesRegex(GmailError, "label 'CAD/Incoming' does not exist"):
@@ -304,7 +299,6 @@ class MainFetchTests(unittest.TestCase):
         self.assertEqual(
             (code, err.strip()), (main.EXIT_GMAIL, "Gmail refused a request (HTTP 403)")
         )
-        self.assertEqual(self.run_main(NotImplementedError("x"))[0], main.EXIT_NOT_IMPLEMENTED)
         self.assertEqual(self.run_main([gmail_reader.FetchResult(messages=["done"])])[0], 0)
 
 

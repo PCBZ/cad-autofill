@@ -435,11 +435,6 @@ def run_fetch(
     gmail = settings["gmail"]
     now = now or dt.datetime.now(dt.UTC)
     result = FetchResult()
-    if gmail.get("merge_by_thread", False):
-        raise NotImplementedError(
-            "merge_by_thread = true is not implemented yet; set it to false in "
-            "config/settings.toml (one email is one shipment)"
-        )
     address = mailbox_address(gmail)
     senders = allowed_senders(gmail)
     if not senders:

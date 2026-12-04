@@ -83,8 +83,6 @@ def fetch(settings: dict) -> int:
 
     try:
         result = run_fetch(settings, PROJECT_ROOT)
-    except NotImplementedError as e:
-        return not_implemented(str(e))
     except FetchSettingsError as e:
         print(e, file=sys.stderr)
         return EXIT_SETTINGS

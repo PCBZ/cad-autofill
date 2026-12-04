@@ -171,7 +171,7 @@ interpreter; without activating, use `.venv/bin/python` or
 
 | Command | What it does | Status |
 | --- | --- | --- |
-| `python main.py fetch` | Gmail label → `inbox/<YYYYMMDD>-<message id>/` with the PDFs and `email.json` (no email body) | Done. Runs without prompts (each shipment is still checked by a person at review and before submit). Processed messages are kept in `output/gmail_state.json`, so a rerun creates nothing new; skipped emails are in `output/fetch_log.jsonl`. Merging a thread's emails (`merge_by_thread`) not yet |
+| `python main.py fetch` | Gmail label → `inbox/<YYYYMMDD>-<message id>/` with the PDFs and `email.json` (no email body) | Done. Runs without prompts (each shipment is still checked by a person at review and before submit). Processed messages are kept in `output/gmail_state.json`, so a rerun creates nothing new; skipped emails are in `output/fetch_log.jsonl`. One email is one shipment: documents split across several emails are flagged (not 3 PDFs) and regrouped by hand |
 | `python main.py extract inbox/<shipment>` | PDFs → JSON, validation report, `invoice_lines.xlsx` for the Candata import. After a validation failure, fill in `output/<shipment>/corrections.toml` and run it again to continue | Partly: reads the PDFs, runs the extraction crew (needs `OPENROUTER_API_KEY`), validates, resumes from corrections and writes the xlsx. The xlsx columns in `config/excel_template.toml` are a draft until checked against Candata's import template; Jev classification (#18, #19) not yet |
 | `python main.py fill inbox/<shipment>` | Fill Candata, import lines, stop before submit | Not implemented yet (#28) |
 
