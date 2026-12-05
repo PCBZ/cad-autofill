@@ -6,8 +6,10 @@
 
 `extract` resumes by itself after a validation failure: once every entry in
 output/<shipment>/corrections.toml is filled in, running it again applies the
-corrections and validates without calling the extraction crew. To start a
-shipment over, delete output/<shipment>/.
+corrections and validates without calling the extraction crew. A shipment whose
+PDFs, prompts and model are unchanged reuses its saved extraction (no model call);
+`extract --fresh` calls the model again. To start a shipment over, delete
+output/<shipment>/.
 
 Exit codes: 0 done, 1 settings error (settings.toml, excel_template.toml, the key),
 2 bad arguments, 3 not implemented yet,
@@ -79,20 +81,27 @@ def fetch(settings: dict) -> int:
     return not_implemented("`fetch` is not implemented yet (see issue #33).")
 
 
-def extract(settings: dict, shipment: Path) -> int:
+def extract(settings: dict, shipment: Path, *, fresh: bool = False) -> int:
     load_env()
     model = settings["models"]["extraction"]
     if model.startswith("openrouter/") and not os.environ.get("OPENROUTER_API_KEY"):
         print("OPENROUTER_API_KEY is not set (put it in .env; see README).", file=sys.stderr)
         return EXIT_SETTINGS
     # These import CrewAI, which fill does not need.
-    from src.crews.extraction.crew import make_extractor
+    from src.crews.extraction.crew import make_extractor, make_fingerprint
     from src.excel_writer import TemplateError
     from src.flow import OUTCOME_DONE, run_extract
 
     output_dir = PROJECT_ROOT / settings["paths"]["output"] / shipment.name
     try:
-        state = run_extract(settings, shipment, output_dir, extractor=make_extractor(settings))
+        state = run_extract(
+            settings,
+            shipment,
+            output_dir,
+            extractor=make_extractor(settings),
+            fingerprint=make_fingerprint(settings),
+            fresh=fresh,
+        )
     except NotImplementedError as e:
         return not_implemented(str(e))
     except TemplateError as e:
@@ -123,9 +132,14 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         ("extract", "extract one shipment (resumes after a filled-in corrections.toml)"),
         ("fill", "fill Candata and import the lines, stop before submit (Candata computer)"),
     ]:
-        sub.add_parser(name, help=help_text).add_argument(
-            "shipment", type=Path, help="shipment folder, e.g. inbox/<shipment>"
-        )
+        command = sub.add_parser(name, help=help_text)
+        command.add_argument("shipment", type=Path, help="shipment folder, e.g. inbox/<shipment>")
+        if name == "extract":
+            command.add_argument(
+                "--fresh",
+                action="store_true",
+                help="call the model again even if the PDFs, prompts and model are unchanged",
+            )
     args = parser.parse_args(argv)
     if args.command != "fetch" and not args.shipment.is_dir():
         parser.error(f"not a folder: {args.shipment}")
@@ -145,7 +159,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "fetch":
         return fetch(settings)
     if args.command == "extract":
-        return extract(settings, args.shipment)
+        return extract(settings, args.shipment, fresh=args.fresh)
     return fill(settings, args.shipment)
 
 
