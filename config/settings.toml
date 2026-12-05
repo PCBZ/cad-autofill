@@ -23,7 +23,9 @@ unit_mapping = 0.80
 [gmail]
 mailbox = ""             # the address that receives the shipment emails; the token is bound to it
 label = "CAD/Incoming"   # applied by a Gmail filter on the senders' addresses
-allowed_senders = []     # e.g. ["docs@client.example"]; empty means nothing is fetched
+allowed_senders = []     # e.g. ["docs@client.example"]; empty means nothing is fetched;
+                         # ["*"] means any sender (relies only on the Gmail label -- use
+                         # this if customers are too numerous to list their addresses)
 max_messages = 20        # emails read per fetch run (1-100); the rest wait for the next run
 client_file = "secrets/gmail_client.json"
 token_file = "secrets/gmail_token.json"

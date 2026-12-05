@@ -161,6 +161,22 @@ class FetchTests(unittest.TestCase):
         self.assertIn("nothing is fetched", result.messages[0])
         self.assertEqual(self.opened, 0)
 
+    def test_wildcard_allowed_senders_fetches_from_any_sender(self):
+        # ["*"] is an explicit opt-out of the sender check (e.g. a mailbox with
+        # too many customer addresses to list), not the same as leaving the
+        # list empty, which still fetches nothing.
+        self.settings["gmail"]["allowed_senders"] = ["*"]
+        mailbox = FakeMailbox([message("a1", sender="anyone@elsewhere.example")])
+        result = self.fetch(mailbox)
+        folders = sorted(p.name for p in (self.root / "inbox").iterdir())
+        self.assertEqual(folders, ["20261120-a1"])
+        self.assertNotIn("skipped", "\n".join(result.messages))
+
+    def test_wildcard_mixed_with_addresses_is_rejected(self):
+        self.settings["gmail"]["allowed_senders"] = ["*", SENDER]
+        with self.assertRaisesRegex(FetchSettingsError, "allowed_senders must be"):
+            self.fetch(FakeMailbox([message("a1")]))
+
     def test_settings_errors(self):
         self.settings["gmail"]["mailbox"] = ""
         with self.assertRaisesRegex(FetchSettingsError, "set \\[gmail\\] mailbox"):

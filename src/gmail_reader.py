@@ -254,10 +254,25 @@ def mailbox_address(gmail: dict) -> str:
     return address
 
 
-def allowed_senders(gmail: dict) -> set[str]:
+ANY_SENDER = "*"  # [gmail] allowed_senders = ["*"]: an explicit opt-out of the sender check
+
+
+def allowed_senders(gmail: dict) -> set[str] | None:
+    """The allowed sender addresses, casefolded. `None` means any sender is
+    allowed: `allowed_senders = [ANY_SENDER]`, a deliberate, explicit opt-out
+    of this check (for a mailbox with many customers whose addresses cannot
+    all be listed), relying only on the Gmail label. This is different from
+    leaving the list empty, which still means nothing is fetched."""
     senders = gmail.get("allowed_senders", [])
     if not isinstance(senders, list) or not all(isinstance(s, str) for s in senders):
         raise FetchSettingsError("[gmail] allowed_senders must be a list of addresses")
+    if senders == [ANY_SENDER]:
+        return None
+    if ANY_SENDER in senders:
+        raise FetchSettingsError(
+            f"[gmail] allowed_senders must be either [{ANY_SENDER!r}] alone (any sender) "
+            "or a list of specific addresses, not both"
+        )
     return {s.strip().casefold() for s in senders if s.strip()}
 
 
@@ -437,7 +452,7 @@ def run_fetch(
     result = FetchResult()
     address = mailbox_address(gmail)
     senders = allowed_senders(gmail)
-    if not senders:
+    if senders is not None and not senders:
         result.messages.append(
             "allowed_senders in config/settings.toml is empty, so nothing is fetched"
         )
@@ -458,7 +473,8 @@ def run_fetch(
     found, skipped = [], []
     for message_id in reversed(batch):
         item = parse_message(mailbox.message(message_id))
-        (found if item.email.sender in senders else skipped).append(item)
+        allowed = senders is None or item.email.sender in senders
+        (found if allowed else skipped).append(item)
     newest = max((f.email.received for f in found + skipped), default=None)
 
     log = Log(root / gmail.get("log_file", DEFAULT_LOG), now)
