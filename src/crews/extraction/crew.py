@@ -68,19 +68,19 @@ def document_phrases() -> dict[str, list[str]]:
 
 
 def identify(documents: list[PdfText], phrases: dict[str, list[str]]) -> dict[str, PdfText]:
-    """Map bl/ci/emf to a PDF by the title phrases on its first page (documents.toml)."""
-    if len(documents) != len(DOCUMENTS):
-        raise ExtractionError(
-            f"expected 3 PDFs (B/L, commercial invoice, eManifest), found {len(documents)}: "
-            + ", ".join(Path(d.path).name for d in documents)
-        )
+    """Map bl/ci/emf to a PDF by the title phrases on its first page (documents.toml).
+
+    A shipment does not need all three: a type with no matching PDF is simply absent
+    from the result, and the fields only it gives are left blank downstream. At least
+    one type must still be identifiable, and no type may match more than one PDF.
+    """
     kind_of = {Path(doc.path).name: _kind_of(doc, phrases) for doc in documents}
     unknown = [name for name, kind in kind_of.items() if kind is None]
     found = {kind: [name for name, k in kind_of.items() if k == kind] for kind in DOCUMENTS}
     problems = [f"cannot tell what {name} is" for name in unknown] + [
-        f"{DOCUMENT_NAMES[kind]}: {', '.join(names) or 'none'}"
+        f"{DOCUMENT_NAMES[kind]}: {', '.join(names)}"
         for kind, names in found.items()
-        if len(names) != 1
+        if len(names) > 1
     ]
     if problems:
         raise ExtractionError(
@@ -89,7 +89,16 @@ def identify(documents: list[PdfText], phrases: dict[str, list[str]]) -> dict[st
             + "); a person needs to check, or add the title to "
             + "src/crews/extraction/config/documents.toml"
         )
-    return {kind_of[Path(doc.path).name]: doc for doc in documents}
+    by_kind = {
+        kind_of[Path(doc.path).name]: doc for doc in documents if kind_of[Path(doc.path).name]
+    }
+    if not by_kind:
+        raise ExtractionError(
+            "none of the PDFs could be told apart as a B/L, commercial invoice or eManifest; "
+            "a person needs to check, or add the title to "
+            "src/crews/extraction/config/documents.toml"
+        )
+    return by_kind
 
 
 def _kind_of(doc: PdfText, phrases: dict[str, list[str]]) -> str | None:
@@ -127,6 +136,8 @@ def build_crew(
 
     tasks: dict[str, Task] = {}
     for name, (kind, model, check) in SPECIALISTS.items():
+        if kind not in by_kind:
+            continue  # this document was not given for this shipment
         doc = by_kind[kind]
         pages = len(doc.pages)
         text = tasks_text[name]
@@ -147,15 +158,18 @@ def build_crew(
         )
 
     def readings() -> dict[str, BaseModel]:
-        return {kind: tasks[kind].output.pydantic for kind in DOCUMENTS}
+        return {kind: tasks[kind].output.pydantic for kind in DOCUMENTS if kind in tasks}
 
+    present = [kind for kind in DOCUMENTS if kind in tasks]
+    available = ", ".join(f"{DOCUMENT_NAMES[kind]} ({kind})" for kind in present)
     text = tasks_text["reconciler"]
     tasks["reconciler"] = Task(
         name="reconciler",
-        description=text["description"] + "\n\nThe readings are given in this order: bl, ci, emf.",
+        description=text["description"].replace("{available}", available)
+        + f"\n\nThe readings are given in this order: {', '.join(present)}.",
         expected_output=text["expected_output"],
         agent=agent("reconciler"),
-        context=[tasks[kind] for kind in DOCUMENTS],
+        context=[tasks[kind] for kind in present],
         output_pydantic=Reconciled,
         guardrail=guardrails.make_guardrail(
             Reconciled, lambda rec: guardrails.check_reconciled(rec, readings())
@@ -188,7 +202,11 @@ def extract_shipment(
         raise
     _record_usage(crew)
     out = {name: task.output.pydantic for name, task in tasks.items()}
-    return build_shipment(out["bl"], out["ci"], out["ci_lines"], out["emf"], out["reconciler"])
+    bl = out.get("bl", BLReading())
+    ci = out.get("ci", CIReading())
+    ci_lines = out.get("ci_lines", CILines())
+    emf = out.get("emf", EMFReading())
+    return build_shipment(bl, ci, ci_lines, emf, out["reconciler"])
 
 
 def make_extractor(settings: dict) -> Callable[[list[PdfText]], Shipment]:

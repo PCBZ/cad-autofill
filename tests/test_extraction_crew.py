@@ -183,12 +183,26 @@ class IdentifyTests(unittest.TestCase):
         with self.assertRaisesRegex(ExtractionError, r"cannot tell what a\.pdf is"):
             identify(docs, self.phrases())
 
-    def test_wrong_number_of_pdfs_stops(self):
+    def test_a_missing_document_type_is_just_absent(self):
+        from src.crews.extraction.crew import identify
+
+        by_kind = identify(documents()[:2], self.phrases())  # bl, ci; no emf
+        self.assertEqual(
+            {k: Path(d.path).name for k, d in by_kind.items()}, {"bl": "a.pdf", "ci": "b.pdf"}
+        )
+
+    def test_only_one_document_type_is_enough(self):
+        from src.crews.extraction.crew import identify
+
+        by_kind = identify(documents()[:1], self.phrases())  # bl only
+        self.assertEqual({k: Path(d.path).name for k, d in by_kind.items()}, {"bl": "a.pdf"})
+
+    def test_no_identifiable_document_stops(self):
         from src.crews.extraction.crew import identify
         from src.flow import ExtractionError
 
-        with self.assertRaisesRegex(ExtractionError, "expected 3 PDFs"):
-            identify(documents()[:2], self.phrases())
+        with self.assertRaisesRegex(ExtractionError, "none of the PDFs could be told apart"):
+            identify([], self.phrases())
 
 
 @unittest.skipUnless(HAVE_CREWAI, "needs requirements-extract.txt")
@@ -316,6 +330,16 @@ class GuardrailTests(unittest.TestCase):
         self.assertEqual(len(problems), 2)
         self.assertIn("consignee: emf does not give this field", problems)
 
+    def test_reconciler_pick_of_an_absent_document_is_flagged(self):
+        from src.crews.extraction.guardrails import check_reconciled
+        from src.crews.extraction.outputs import BLReading, CIReading, Reconciled
+
+        # No "emf" key at all: that document was not given for this shipment.
+        readings = {"bl": BLReading.model_validate(BL), "ci": CIReading.model_validate(CI)}
+        bad = Reconciled.model_validate({**RECONCILED, "packages": {"value": 20, "source": "emf"}})
+        problems = check_reconciled(bad, readings)
+        self.assertIn("packages: emf does not give this field", problems)
+
     def test_reconciler_must_copy_the_value_of_the_document_it_picks(self):
         from src.crews.extraction.guardrails import check_reconciled
         from src.crews.extraction.outputs import BLReading, CIReading, EMFReading, Reconciled
@@ -400,6 +424,12 @@ class BuildShipmentTests(unittest.TestCase):
 
         self.assertTrue(validate(self.build(), amount_tolerance=0.01).passed)
 
+    def test_missing_document_leaves_only_its_fields_blank(self):
+        rec = {"notes": []}  # the reconciler saw no eManifest reading to pick from
+        header = self.build(rec, emf={}).header  # {}: every EMFReading field defaults to ""
+        self.assertEqual(header.cargo_control_number.value, "")
+        self.assertEqual(header.bl_number.value, "MAEU123456789")  # unaffected, from the B/L
+
 
 @unittest.skipUnless(HAVE_CREWAI, "needs requirements-extract.txt")
 class CrewRunTests(unittest.TestCase):
@@ -418,10 +448,10 @@ class CrewRunTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
-    def extract(self, llm, settings=SETTINGS):
+    def extract(self, llm, settings=SETTINGS, docs=None):
         from src.crews.extraction.crew import extract_shipment
 
-        return extract_shipment(documents(), settings, llm=llm)
+        return extract_shipment(docs if docs is not None else documents(), settings, llm=llm)
 
     def test_shipment_from_the_four_tasks(self):
         llm = fake_llm()
@@ -430,6 +460,14 @@ class CrewRunTests(unittest.TestCase):
         self.assertEqual(shipment.header.cargo_control_number.value, "1234PARS0001")
         self.assertEqual(len(shipment.lines), 2)
         self.assertEqual(sorted(llm.prompts), ["bl", "ci", "ci_lines", "emf", "reconciler"])
+
+    def test_a_missing_document_skips_its_specialist_but_still_extracts(self):
+        llm = fake_llm()
+        shipment = self.extract(llm, docs=documents()[:2])  # bl, ci; no emf
+        self.assertNotIn("emf", llm.prompts)
+        self.assertEqual(sorted(llm.prompts), ["bl", "ci", "ci_lines", "reconciler"])
+        self.assertEqual(shipment.header.bl_number.value, "MAEU123456789")
+        self.assertEqual(shipment.header.cargo_control_number.value, "")
 
     def test_each_specialist_sees_only_its_document(self):
         llm = fake_llm()
