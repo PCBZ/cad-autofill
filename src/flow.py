@@ -1,6 +1,7 @@
 """ShipmentFlow: the fixed order of the extract command.
 
     load -> extract -> validate -+- passed -> classify -> write_excel -> done
+               (same PDFs, prompts and model as last time: the saved extraction, no model)
                                  `- failed -> write_review -> stop for a person
     load (corrections.toml found) -> apply_corrections -> validate -> ...
     load (already reviewed, no corrections.toml) -> validate -> ...  saved shipment.json, no model;
@@ -21,6 +22,12 @@ from crewai.flow.flow import Flow, listen, or_, router, start
 from opentelemetry.trace import Span
 
 from src import excel_writer, report, review, validator
+from src.fingerprint import (
+    EXTRACTION,
+    save_extract_fingerprint,
+    saved_extract_fingerprint,
+    write_atomic,
+)
 from src.schema import Email, Shipment, ShipmentState
 from src.telemetry import RunTrace
 from src.text.pdf_text import PdfReadError, PdfText, read_pdf
@@ -34,6 +41,7 @@ OUTCOME_EXTRACTION_FAILED = "extraction_failed"
 OUTCOME_WRITE_FAILED = "write_failed"
 
 Extractor = Callable[[list[PdfText]], Shipment]
+Fingerprint = Callable[[list[PdfText]], str]  # the extract fingerprint of these documents
 
 
 class ExtractionError(Exception):
@@ -51,6 +59,8 @@ class ShipmentFlow(Flow[ShipmentState]):
         settings: dict,
         extractor: Extractor,
         template: excel_writer.Template,
+        fingerprint: Fingerprint | None = None,
+        fresh: bool = False,
     ):
         super().__init__(suppress_flow_events=True)
         self.shipment_dir = shipment_dir
@@ -58,6 +68,8 @@ class ShipmentFlow(Flow[ShipmentState]):
         self.settings = settings
         self.extractor = extractor
         self.template = template
+        self.fingerprint = fingerprint  # None: no reuse, as in tests of the other steps
+        self.fresh = fresh  # extract again even when the fingerprint matches
         self.trace = RunTrace(output_dir / "trace.jsonl", shipment=shipment_dir.name)
         self.documents: list[PdfText] = []
         self.email: Email | None = None
@@ -151,15 +163,45 @@ class ShipmentFlow(Flow[ShipmentState]):
     @listen("fresh")
     def extract(self) -> None:
         with self.trace.step("extract") as span:
-            try:
-                shipment = self.extractor(self.documents)
-            except ExtractionError as e:
-                span.set_attribute("failed", type(e).__name__)
-                return self._stop(OUTCOME_EXTRACTION_FAILED, str(e))
+            key = self.fingerprint(self.documents) if self.fingerprint else None
+            shipment = self._saved_extraction(key) if key and not self.fresh else None
+            span.set_attribute("cached", shipment is not None)
+            if shipment is not None:
+                self.state.messages.append(
+                    "reused the saved extraction (same PDFs, prompts and model); to extract "
+                    "again, run extract with --fresh"
+                )
+            else:
+                try:
+                    shipment = self.extractor(self.documents)
+                except ExtractionError as e:
+                    span.set_attribute("failed", type(e).__name__)
+                    return self._stop(OUTCOME_EXTRACTION_FAILED, str(e))
+                if key:
+                    self._save_extraction(shipment, key)
             if shipment.email is None:
                 shipment.email = self.email
             self.state.shipment = shipment
             span.set_attribute("lines", len(shipment.lines))
+
+    def _saved_extraction(self, key: str) -> Shipment | None:
+        """The saved extraction, if its fingerprint is this one and it still loads."""
+        if saved_extract_fingerprint(self.output_dir) != key:
+            return None
+        try:
+            return Shipment.model_validate_json(
+                (self.output_dir / EXTRACTION).read_text(encoding="utf-8")
+            )
+        except (OSError, ValueError):
+            return None  # missing, unreadable or an older format: extract again
+
+    def _save_extraction(self, shipment: Shipment, key: str) -> None:
+        # The result first: a fingerprint on disk always has its extraction next to it.
+        write_atomic(
+            self.output_dir / EXTRACTION,
+            shipment.model_dump_json(indent=2, by_alias=True, exclude_none=True),
+        )
+        save_extract_fingerprint(self.output_dir, key)
 
     @listen("resume")
     def apply_corrections(self) -> None:
@@ -268,11 +310,14 @@ def run_extract(
     *,
     extractor: Extractor,
     template: excel_writer.Template | None = None,
+    fingerprint: Fingerprint | None = None,
+    fresh: bool = False,
 ) -> ShipmentState:
     """Run the extract command for one shipment folder and return the final state.
 
     The import template is read before anything else, so a broken
     config/excel_template.toml (excel_writer.TemplateError) costs no model call.
+    With `fingerprint`, an unchanged shipment reuses its saved extraction unless `fresh`.
     """
     flow = ShipmentFlow(
         shipment_dir=shipment_dir,
@@ -280,6 +325,8 @@ def run_extract(
         settings=settings,
         extractor=extractor,
         template=template or excel_writer.load_template(),
+        fingerprint=fingerprint,
+        fresh=fresh,
     )
     try:
         with flow.trace.step("run") as span:
