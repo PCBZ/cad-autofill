@@ -172,7 +172,7 @@ interpreter; without activating, use `.venv/bin/python` or
 | Command | What it does | Status |
 | --- | --- | --- |
 | `python main.py fetch` | Gmail label → `inbox/<shipment>/` | Not implemented yet (#33) |
-| `python main.py extract inbox/<shipment>` | PDFs → JSON, validation report, `invoice_lines.xlsx` for the Candata import. After a validation failure, fill in `output/<shipment>/corrections.toml` and run it again to continue | Partly: reads the PDFs, runs the extraction crew (needs `OPENROUTER_API_KEY`), validates, resumes from corrections and writes the xlsx. The xlsx columns in `config/excel_template.toml` are a draft until checked against Candata's import template; Jev classification (#18, #19) not yet |
+| `python main.py extract inbox/<shipment>` | PDFs → JSON, validation report, `invoice_lines.xlsx` for the Candata import. After a validation failure, fill in `output/<shipment>/corrections.toml` and run it again to continue. Re-running an unchanged shipment (same PDFs, prompts and model) reuses the saved extraction with no model calls; add `--fresh` to call the model again | Partly: reads the PDFs, runs the extraction crew (needs `OPENROUTER_API_KEY`), validates, resumes from corrections and writes the xlsx. The xlsx columns in `config/excel_template.toml` are a draft until checked against Candata's import template; Jev classification (#18, #19) not yet |
 | `python main.py fill inbox/<shipment>` | Fill Candata, import lines, stop before submit | Not implemented yet (#28) |
 
 `main.py` forces these CrewAI switches even if `.env` says otherwise, and removes
