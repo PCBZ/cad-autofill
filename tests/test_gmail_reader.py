@@ -177,6 +177,12 @@ class FetchTests(unittest.TestCase):
         with self.assertRaisesRegex(FetchSettingsError, "allowed_senders must be"):
             self.fetch(FakeMailbox([message("a1")]))
 
+    def test_allowed_senders_that_are_not_a_list_of_addresses_are_rejected(self):
+        for bad in ("docs@client.example", [SENDER, 5]):
+            self.settings["gmail"]["allowed_senders"] = bad
+            with self.assertRaisesRegex(FetchSettingsError, "allowed_senders must be a list"):
+                self.fetch(FakeMailbox([message("a1")]))
+
     def test_settings_errors(self):
         self.settings["gmail"]["mailbox"] = ""
         with self.assertRaisesRegex(FetchSettingsError, "set \\[gmail\\] mailbox"):
@@ -196,6 +202,14 @@ class FetchTests(unittest.TestCase):
         self.settings["gmail"]["mailbox"] = "other@broker.example"
         with self.assertRaisesRegex(FetchSettingsError, "another mailbox"):
             self.fetch(FakeMailbox([message("a1")]))
+
+    def test_unreadable_state_file_is_a_settings_error(self):
+        state = self.root / "output" / "gmail_state.json"
+        state.parent.mkdir(parents=True)
+        state.write_text("{not json")
+        with self.assertRaisesRegex(FetchSettingsError, "gmail_state.json cannot be read"):
+            self.fetch(FakeMailbox([message("a1")]))
+        self.assertFalse((self.root / "inbox").exists())  # nothing fetched
 
     def test_unusual_emails_are_saved_and_flagged(self):
         mailbox = FakeMailbox(
