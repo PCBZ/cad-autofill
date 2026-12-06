@@ -288,8 +288,8 @@ def allowed_senders(gmail: dict) -> set[str] | None:
     senders = gmail.get("allowed_senders", [])
     if not isinstance(senders, list) or not all(isinstance(s, str) for s in senders):
         raise FetchSettingsError(
-            f"[gmail] allowed_senders (or {ENV_ALLOWED_SENDERS} in .env) must be a list of "
-            "addresses"
+            f"[gmail] allowed_senders must be a list of addresses (or set {ENV_ALLOWED_SENDERS} "
+            "in .env)"
         )
     if senders == [ANY_SENDER]:
         return None
