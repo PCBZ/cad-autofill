@@ -243,13 +243,35 @@ def save_shipment(mailbox: Mailbox, found: Found, inbox: Path) -> tuple[Path, li
 
 # --- settings --------------------------------------------------------------------
 
+# A real mailbox, label or sender list can be personal or customer-specific, so each may
+# be set here instead of committed in config/settings.toml: .env is gitignored. Any of
+# these set overrides the matching [gmail] setting.
+ENV_MAILBOX = "GMAIL_MAILBOX"
+ENV_LABEL = "GMAIL_LABEL"
+ENV_ALLOWED_SENDERS = "GMAIL_ALLOWED_SENDERS"  # comma-separated addresses, or "*"
+
+
+def with_env_overrides(gmail: dict) -> dict:
+    """[gmail] from settings.toml, with ENV_MAILBOX/ENV_LABEL/ENV_ALLOWED_SENDERS from the
+    environment (.env), when set, taking the place of the matching setting."""
+    gmail = dict(gmail)
+    if os.environ.get(ENV_MAILBOX):
+        gmail["mailbox"] = os.environ[ENV_MAILBOX]
+    if os.environ.get(ENV_LABEL):
+        gmail["label"] = os.environ[ENV_LABEL]
+    if os.environ.get(ENV_ALLOWED_SENDERS) is not None:
+        gmail["allowed_senders"] = [
+            s.strip() for s in os.environ[ENV_ALLOWED_SENDERS].split(",") if s.strip()
+        ]
+    return gmail
+
 
 def mailbox_address(gmail: dict) -> str:
     address = str(gmail.get("mailbox", "")).strip().casefold()
     if address.count("@") != 1 or any(c.isspace() for c in address) or not all(address.split("@")):
         raise FetchSettingsError(
-            "set [gmail] mailbox in config/settings.toml to the address that receives "
-            "the shipment emails"
+            f"set [gmail] mailbox in config/settings.toml, or {ENV_MAILBOX} in .env, to the "
+            "address that receives the shipment emails"
         )
     return address
 
@@ -265,7 +287,10 @@ def allowed_senders(gmail: dict) -> set[str] | None:
     leaving the list empty, which still means nothing is fetched."""
     senders = gmail.get("allowed_senders", [])
     if not isinstance(senders, list) or not all(isinstance(s, str) for s in senders):
-        raise FetchSettingsError("[gmail] allowed_senders must be a list of addresses")
+        raise FetchSettingsError(
+            f"[gmail] allowed_senders (or {ENV_ALLOWED_SENDERS} in .env) must be a list of "
+            "addresses"
+        )
     if senders == [ANY_SENDER]:
         return None
     if ANY_SENDER in senders:
@@ -447,7 +472,7 @@ def run_fetch(
     now: dt.datetime | None = None,
 ) -> FetchResult:
     """Fetch new shipment emails; paths in settings are relative to `root`."""
-    gmail = settings["gmail"]
+    gmail = with_env_overrides(settings["gmail"])
     now = now or dt.datetime.now(dt.UTC)
     result = FetchResult()
     address = mailbox_address(gmail)

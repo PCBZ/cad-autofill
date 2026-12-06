@@ -16,9 +16,11 @@ excel_template.toml, the key, the Gmail OAuth client or token), 2 bad arguments,
 that could not be written, such as an xlsx open in Excel),
 5 Gmail refused a request, the sign-in failed, or the label does not exist.
 
-Settings are always read from config/settings.toml. Only the standard library
-is imported at module level, so `fill` runs on the Candata computer with
-requirements-fill.txt alone (no CrewAI, no dotenv).
+Settings are always read from config/settings.toml, except that fetch's GMAIL_MAILBOX,
+GMAIL_LABEL and GMAIL_ALLOWED_SENDERS in .env (if set) override the matching [gmail]
+setting (see .env.example). Only the standard library is imported at module level, so
+`fill` runs on the Candata computer with requirements-fill.txt alone (no CrewAI, no
+dotenv).
 """
 
 import sys
@@ -60,8 +62,10 @@ EXIT_GMAIL = 5  # fetch: Gmail refused a request, the sign-in failed, or the lab
 
 
 def load_env() -> None:
-    """Load .env for extract (the OpenRouter key). fetch needs no .env: its OAuth client
-    and token are in secrets/."""
+    """Load .env: the OpenRouter key for extract, and optionally GMAIL_MAILBOX/GMAIL_LABEL/
+    GMAIL_ALLOWED_SENDERS for fetch (a real mailbox, label or sender list can be personal or
+    customer-specific; .env is gitignored, config/settings.toml is not). fetch's OAuth client
+    and token are in secrets/ regardless."""
     from dotenv import load_dotenv  # requirements-extract.txt
 
     load_dotenv(PROJECT_ROOT / ".env", override=False)
@@ -79,6 +83,7 @@ def not_implemented(message: str) -> int:
 
 
 def fetch(settings: dict) -> int:
+    load_env()
     from src.gmail_reader import FetchSettingsError, GmailError, run_fetch
 
     try:

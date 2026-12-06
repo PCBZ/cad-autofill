@@ -97,7 +97,9 @@ whether the mailbox is on Google Workspace.
 
 In Gmail, create a filter on the senders' addresses that applies the label
 (for example `CAD/Incoming`). Set the same label and the allowed senders in
-`config/settings.toml`.
+`config/settings.toml`, or, when the real mailbox, label or customer list is not
+something to commit, in `.env` instead (`GMAIL_MAILBOX`, `GMAIL_LABEL`,
+`GMAIL_ALLOWED_SENDERS`; see `.env.example`) — a value set there wins.
 
 ### Where the credentials go
 

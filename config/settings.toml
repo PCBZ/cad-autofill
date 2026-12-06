@@ -21,9 +21,12 @@ hs_suggestion = 0.80
 unit_mapping = 0.80
 
 [gmail]
+# mailbox, label and allowed_senders can instead be set in .env (GMAIL_MAILBOX,
+# GMAIL_LABEL, GMAIL_ALLOWED_SENDERS; see .env.example) when the real values are not
+# something to commit here; a value set there overrides the one below.
 mailbox = "you@example.com"             # the address that receives the shipment emails; the token is bound to it
-label = "customs clearance"   # applied by a Gmail filter on the senders' addresses
-allowed_senders = ["*"]     # e.g. ["docs@client.example"]; empty means nothing is fetched;
+label = "CAD/Incoming"   # applied by a Gmail filter on the senders' addresses
+allowed_senders = []     # e.g. ["docs@client.example"]; empty means nothing is fetched;
                          # ["*"] means any sender (relies only on the Gmail label -- use
                          # this if customers are too numerous to list their addresses)
 max_messages = 20        # emails read per fetch run (1-100); the rest wait for the next run

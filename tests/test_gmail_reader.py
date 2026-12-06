@@ -197,6 +197,19 @@ class FetchTests(unittest.TestCase):
         with self.assertRaisesRegex(GmailError, "label 'CAD/Incoming' does not exist"):
             self.fetch(FakeMailbox([message("a1")], label="Other"))
 
+    def test_env_label_overrides_the_settings_label(self):
+        # GMAIL_LABEL in .env takes the place of [gmail] label, for a label name that
+        # should not be committed in config/settings.toml.
+        with mock.patch.dict("os.environ", {"GMAIL_LABEL": "Other"}):
+            result = self.fetch(FakeMailbox([message("a1")], label="Other"))
+        self.assertIn("fetched", "\n".join(result.messages))
+
+    def test_env_allowed_senders_overrides_the_settings_list(self):
+        self.settings["gmail"]["allowed_senders"] = [SENDER]  # would otherwise allow it
+        with mock.patch.dict("os.environ", {"GMAIL_ALLOWED_SENDERS": "someone-else@x.example"}):
+            result = self.fetch(FakeMailbox([message("a1", sender=SENDER)]))
+        self.assertIn("skipped 1 email(s)", "\n".join(result.messages))
+
     def test_state_of_another_mailbox_is_refused(self):
         self.fetch(FakeMailbox([message("a1")]))
         self.settings["gmail"]["mailbox"] = "other@broker.example"
@@ -294,6 +307,38 @@ class FetchTests(unittest.TestCase):
         mailbox.attachment = FakeMailbox.attachment.__get__(mailbox)
         self.fetch(mailbox)
         self.assertEqual(sorted(p.name for p in (self.root / "inbox").iterdir()), ["20261120-a1"])
+
+
+class EnvOverrideTests(unittest.TestCase):
+    def gmail(self):
+        return {"mailbox": MAILBOX, "label": "CAD/Incoming", "allowed_senders": [SENDER]}
+
+    def test_no_env_vars_leaves_settings_unchanged(self):
+        with mock.patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(gmail_reader.with_env_overrides(self.gmail()), self.gmail())
+
+    def test_each_var_overrides_its_setting(self):
+        env = {
+            "GMAIL_MAILBOX": "other@example.com",
+            "GMAIL_LABEL": "Other label",
+            "GMAIL_ALLOWED_SENDERS": "a@x.example, b@x.example",
+        }
+        with mock.patch.dict("os.environ", env):
+            result = gmail_reader.with_env_overrides(self.gmail())
+        self.assertEqual(result["mailbox"], "other@example.com")
+        self.assertEqual(result["label"], "Other label")
+        self.assertEqual(result["allowed_senders"], ["a@x.example", "b@x.example"])
+
+    def test_wildcard_through_env(self):
+        with mock.patch.dict("os.environ", {"GMAIL_ALLOWED_SENDERS": "*"}):
+            result = gmail_reader.with_env_overrides(self.gmail())
+        self.assertEqual(result["allowed_senders"], ["*"])
+
+    def test_original_dict_is_not_mutated(self):
+        gmail = self.gmail()
+        with mock.patch.dict("os.environ", {"GMAIL_MAILBOX": "other@example.com"}):
+            gmail_reader.with_env_overrides(gmail)
+        self.assertEqual(gmail["mailbox"], MAILBOX)
 
 
 class SafeNameTests(unittest.TestCase):
