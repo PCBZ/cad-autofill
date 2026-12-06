@@ -137,7 +137,10 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(email.received, dt.datetime(2026, 11, 20, 9, tzinfo=dt.UTC))
         self.assertNotIn("hello", (folder / "email.json").read_text())  # no body
         self.assertEqual(mailbox.queries, [""])  # first run: no since-date
-        self.assertEqual(sorted(self.state()["messages"]), ["a1", "b2"])
+        # c3 (skipped, wrong sender) is recorded too, with no folder: otherwise it would
+        # never leave `new` and could occupy every batch slot forever.
+        self.assertEqual(sorted(self.state()["messages"]), ["a1", "b2", "c3"])
+        self.assertEqual(self.state()["messages"]["c3"]["folder"], "")
         self.assertEqual(self.state()["newest_received"], "2026-11-21T09:00:00Z")
         actions = sorted((r["message_id"], r["action"]) for r in self.log())
         self.assertEqual(actions, [("a1", "fetched"), ("b2", "fetched"), ("c3", "skipped")])
@@ -242,6 +245,39 @@ class FetchTests(unittest.TestCase):
         self.assertFalse((self.root / "inbox" / "20261120-c3" / "docs.zip").exists())
         flags = {r["message_id"]: r["flags"] for r in self.log()}
         self.assertEqual(flags["a1"], ["no PDF attachment"])
+
+    def test_zero_byte_pdf_attachment_is_flagged_not_dropped(self):
+        # A zero-byte PDF can arrive as a named part with empty data and no attachmentId;
+        # it must still be saved (and flagged), not silently skipped as if it were the
+        # text/HTML body.
+        msg = message("a1", attachments=("bl.pdf", "ci.pdf", "emf.pdf"))
+        for part in msg["payload"]["parts"]:
+            if part.get("filename") == "emf.pdf":
+                part["body"] = {"size": 0}
+        result = self.fetch(FakeMailbox([msg]))
+        folder = self.root / "inbox" / "20261120-a1"
+        self.assertTrue((folder / "emf.pdf").exists())
+        self.assertEqual((folder / "emf.pdf").read_bytes(), b"")
+        self.assertIn("emf.pdf does not look like a PDF", "\n".join(result.messages))
+
+    def test_skipped_senders_do_not_block_later_allowed_messages(self):
+        # Without persisting skipped messages too, two skipped messages at the front of
+        # every batch would occupy both max_messages slots forever, and the allowed
+        # message behind them would never be reached.
+        self.settings["gmail"]["max_messages"] = 2
+        mailbox = FakeMailbox(
+            [
+                message("s1", day=20, sender="spam@x.example"),
+                message("s2", day=21, sender="spam@x.example"),
+                message("a3", day=22, sender=SENDER),
+            ]
+        )
+        self.fetch(mailbox)
+        self.assertFalse((self.root / "inbox").exists())
+        result = self.fetch(mailbox)
+        folders = sorted(p.name for p in (self.root / "inbox").iterdir())
+        self.assertEqual(folders, ["20261122-a3"])
+        self.assertIn("fetched", "\n".join(result.messages))
 
     def test_a_file_that_is_not_a_pdf_is_flagged(self):
         mailbox = FakeMailbox([message("a1", attachments=("bl.pdf", "ci.pdf", "emf.pdf"))])
@@ -354,6 +390,13 @@ class SafeNameTests(unittest.TestCase):
         self.assertEqual(self.name(" .pdf"), "attachment-1.pdf")
         used = set()
         self.assertEqual([self.name("a.pdf", used), self.name("A.pdf", used)], ["a.pdf", "A-2.pdf"])
+
+    def test_long_multibyte_name_fits_a_255_byte_filesystem_limit(self):
+        # Character-count truncation alone can still exceed a 255-byte filename limit
+        # once a name is made of multi-byte characters (CJK, emoji, ...).
+        result = self.name("票" * 200 + ".pdf")
+        self.assertLessEqual(len(result.encode("utf-8")), 255)
+        self.assertTrue(result.endswith(".pdf"))
 
 
 class MainFetchTests(unittest.TestCase):

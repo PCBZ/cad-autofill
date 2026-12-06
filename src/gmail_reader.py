@@ -34,7 +34,10 @@ UNSAFE_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL"} | {
     f"{p}{n}" for p in ("COM", "LPT") for n in range(1, 10)
 }
-MAX_NAME = 120
+# Bytes, not characters: most filesystems (including NTFS) cap a filename at 255 bytes,
+# and a multi-byte name (CJK, emoji, ...) hits that well under 255 characters. Leaves
+# room for ".pdf" and a "-NN" collision suffix.
+MAX_NAME_BYTES = 240
 
 
 class FetchSettingsError(Exception):
@@ -176,7 +179,7 @@ def parse_message(message: dict) -> Found:
     for part in _parts(payload):
         name = part.get("filename", "")
         body = part.get("body", {})
-        if not name or not (body.get("attachmentId") or body.get("data")):
+        if not name:
             continue  # the text or HTML body, not an attachment
         if name.lower().endswith(".pdf") or part.get("mimeType") == "application/pdf":
             pdfs.append(
@@ -195,13 +198,28 @@ def _parts(part: dict):
         yield from _parts(child)
 
 
+def _truncate_utf8(text: str, max_bytes: int) -> str:
+    """`text`, cut to at most `max_bytes` UTF-8 bytes without splitting a character."""
+    data = text.encode("utf-8")
+    if len(data) <= max_bytes:
+        return text
+    data = data[:max_bytes]
+    while data:
+        try:
+            return data.decode("utf-8")
+        except UnicodeDecodeError:
+            data = data[:-1]
+    return ""
+
+
 def safe_name(name: str, index: int, used: set[str]) -> str:
-    """A file name that stays inside the shipment folder and works on Windows."""
+    """A file name that stays inside the shipment folder, works on Windows, and fits a
+    255-byte filesystem filename limit even with multi-byte characters."""
     name = UNSAFE_NAME.sub("_", name.replace("\\", "/").rsplit("/", 1)[-1])
     stem, dot, suffix = name.rpartition(".")
     if not dot or suffix.lower() != "pdf":
         stem = name
-    stem = stem.strip(" .")[:MAX_NAME] or f"attachment-{index}"
+    stem = _truncate_utf8(stem.strip(" ."), MAX_NAME_BYTES) or f"attachment-{index}"
     if stem.split(".")[0].upper() in RESERVED_NAMES:
         stem = "_" + stem
     candidate, n = f"{stem}.pdf", 2
@@ -227,7 +245,7 @@ def save_shipment(mailbox: Mailbox, found: Found, inbox: Path) -> tuple[Path, li
     for index, pdf in enumerate(found.pdfs, start=1):
         data = (
             decode(pdf.data)
-            if pdf.data
+            if pdf.data or not pdf.attachment_id
             else mailbox.attachment(found.email.message_id, pdf.attachment_id)
         )
         name = safe_name(pdf.filename, index, used)
@@ -506,6 +524,9 @@ def run_fetch(
     inbox = root / settings["paths"]["inbox"]
     for item in skipped:
         log.write(item, "skipped", reason="sender not in allowed_senders")
+        # Recorded too, with no folder: otherwise a skipped message never leaves `new`
+        # and can occupy every batch slot forever, starving later allowed messages.
+        state.messages[item.email.message_id] = Processed(folder="", fetched=now)
     for item in found:
         folder = inbox / item.folder_name
         if folder.exists():

@@ -159,11 +159,15 @@ reconciler:
 
     - Only pick from a document that gave the field, and only one of the specialists
       listed above. Leave the field out if none did.
-    - When documents agree, pick the B/L.
+    - When documents agree and the B/L gives the field, pick the B/L. When they agree but
+      the B/L does not give the field (it is missing, or does not give this field), pick
+      whichever of the other listed specialists does.
     - When they disagree, pick the value most likely to be right, and add a note naming the
       field and what each document says. Do not make up a value no document gives.
     - A party name may be spelled differently on different documents (full or short name,
-      "Co." or "Company"). Pick the B/L spelling and note it only if they may be different parties.
+      "Co." or "Company"). When the B/L gives the name, pick its spelling and note it only
+      if they may be different parties; when the B/L does not give it, pick whichever of
+      the other listed specialists does.
   expected_output: |-
     One JSON object with the fields bl_number, consignee, packages and gross_weight, each
     {"value": ..., "source": "bl" | "ci" | "emf"} or null when no document gives it, and
