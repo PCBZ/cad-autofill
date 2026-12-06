@@ -9,14 +9,18 @@ output/<shipment>/corrections.toml is filled in, running it again applies the
 corrections and validates without calling the extraction crew. To start a
 shipment over, delete output/<shipment>/.
 
-Exit codes: 0 done, 1 settings error (settings.toml, excel_template.toml, the key),
-2 bad arguments, 3 not implemented yet,
+Exit codes: 0 done, 1 settings error (settings.toml,
+excel_template.toml, the key, the Gmail OAuth client or token), 2 bad arguments,
+3 not implemented yet,
 4 stopped for a person (a scanned PDF, validation issues to correct, or an output file
-that could not be written, such as an xlsx open in Excel).
+that could not be written, such as an xlsx open in Excel),
+5 Gmail refused a request, the sign-in failed, or the label does not exist.
 
-Settings are always read from config/settings.toml. Only the standard library
-is imported at module level, so `fill` runs on the Candata computer with
-requirements-fill.txt alone (no CrewAI, no dotenv).
+Settings are always read from config/settings.toml, except that fetch's GMAIL_MAILBOX,
+GMAIL_LABEL and GMAIL_ALLOWED_SENDERS in .env (if set) override the matching [gmail]
+setting (see .env.example). Only the standard library is imported at module level, so
+`fill` runs on the Candata computer with requirements-fill.txt alone (no CrewAI, no
+dotenv).
 """
 
 import sys
@@ -54,10 +58,14 @@ apply_switches()
 EXIT_SETTINGS = 1  # settings.toml missing or invalid, or the model key missing (argparse uses 2 for bad arguments)
 EXIT_NOT_IMPLEMENTED = 3
 EXIT_NEEDS_PERSON = 4  # stopped on purpose: scanned PDF, open issues, unwritable xlsx
+EXIT_GMAIL = 5  # fetch: Gmail refused a request, the sign-in failed, or the label is missing
 
 
 def load_env() -> None:
-    """Load .env for the commands that call external services (fetch, extract)."""
+    """Load .env: the OpenRouter key for extract, and optionally GMAIL_MAILBOX/GMAIL_LABEL/
+    GMAIL_ALLOWED_SENDERS for fetch (a real mailbox, label or sender list can be personal or
+    customer-specific; .env is gitignored, config/settings.toml is not). fetch's OAuth client
+    and token are in secrets/ regardless."""
     from dotenv import load_dotenv  # requirements-extract.txt
 
     load_dotenv(PROJECT_ROOT / ".env", override=False)
@@ -76,7 +84,19 @@ def not_implemented(message: str) -> int:
 
 def fetch(settings: dict) -> int:
     load_env()
-    return not_implemented("`fetch` is not implemented yet (see issue #33).")
+    from src.gmail_reader import FetchSettingsError, GmailError, run_fetch
+
+    try:
+        result = run_fetch(settings, PROJECT_ROOT)
+    except FetchSettingsError as e:
+        print(e, file=sys.stderr)
+        return EXIT_SETTINGS
+    except GmailError as e:
+        print(e, file=sys.stderr)
+        return EXIT_GMAIL
+    for message in result.messages:
+        print(message)
+    return 0
 
 
 def extract(settings: dict, shipment: Path) -> int:

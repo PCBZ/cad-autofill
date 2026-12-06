@@ -161,18 +161,21 @@ def check_reconciled(rec: Reconciled, readings: dict[str, BaseModel]) -> list[st
     wrong_document = [
         f"{name}: {choice.source} does not give this field"
         for name, choice in chosen.items()
-        if choice.source not in SHARED_FIELDS[name]
+        if choice.source not in SHARED_FIELDS[name] or choice.source not in fields
     ]
     no_value = [
         f"{name}: you picked {choice.source}, but it does not give a value"
         for name, choice in chosen.items()
-        if choice.source in SHARED_FIELDS[name] and fields[choice.source][name].value == ""
+        if choice.source in fields
+        and choice.source in SHARED_FIELDS[name]
+        and fields[choice.source][name].value == ""
     ]
     changed_value = [
         f"{name}: {choice.source} says {fields[choice.source][name].value!r}, not "
         f"{choice.value!r}; copy the value from the document you pick"
         for name, choice in chosen.items()
-        if choice.source in SHARED_FIELDS[name]
+        if choice.source in fields
+        and choice.source in SHARED_FIELDS[name]
         and fields[choice.source][name].value not in ("", choice.value)
     ]
     return wrong_document + no_value + changed_value
