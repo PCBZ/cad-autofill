@@ -93,11 +93,15 @@ def import_lines(
         guard.check_focus()
         check_popups()
 
+    # `tick()` runs immediately before *and* after every action and read below,
+    # not just between two adjacent ones: a stale state is never acted on, and
+    # the result of acting is never trusted without a fresh check either.
     tick()
     if not xlsx.is_file():
         raise ImporterError(f"{xlsx} does not exist")
     path = str(xlsx.resolve())
 
+    tick()
     actions.click_import_button()
     tick()
     guard.wait_until(
@@ -107,6 +111,7 @@ def import_lines(
     )
 
     escaped = escape_for_type_keys(path)
+    tick()
     actions.click_path_box()
     tick()
     actions.select_all_path()
@@ -116,10 +121,11 @@ def import_lines(
         tick()
 
     read_back = actions.read_path()
+    tick()
     if read_back != path:
         raise ImporterError(f"file dialog shows {read_back!r} after typing {path!r}")
 
-    tick()  # read_path() itself was not checked; do not click Open on stale state
+    tick()
     actions.click_open()
     tick()
     guard.wait_until(

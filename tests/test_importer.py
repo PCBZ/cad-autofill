@@ -5,6 +5,7 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from src.rpa.importer import ImportActions, ImporterError, import_lines
 from src.rpa.safety import SafetyGuard, StopRun
@@ -163,6 +164,37 @@ class ImportLinesTests(unittest.TestCase):
         with self.assertRaises(ImporterError) as ctx:
             import_lines(guard(), dialog.actions(), self.xlsx, 2, import_wait_seconds=5)
         self.assertIn("imported 0", str(ctx.exception))
+
+    def test_focus_lost_before_clicking_the_import_button_stops_before_it(self):
+        dialog = FakeDialog(row_count=1)
+        current_pid = [1234]
+        g = SafetyGuard(1234, get_foreground_pid=lambda: current_pid[0])
+        real_is_file = Path.is_file
+
+        def is_file_then_lose_focus(path_self):
+            # xlsx.is_file() is the last thing checked before the first click.
+            result = real_is_file(path_self)
+            current_pid[0] = 9999
+            return result
+
+        with mock.patch.object(Path, "is_file", is_file_then_lose_focus):
+            with self.assertRaises(StopRun):
+                import_lines(g, dialog.actions(), self.xlsx, 1)
+        self.assertFalse(dialog.import_clicked)
+
+    def test_focus_lost_before_clicking_the_path_box_stops_before_it(self):
+        dialog = FakeDialog(row_count=1)
+        current_pid = [1234]
+        g = SafetyGuard(1234, get_foreground_pid=lambda: current_pid[0])
+
+        def lose_focus_and_escape(text):
+            current_pid[0] = 9999
+            return text
+
+        with mock.patch("src.rpa.importer.escape_for_type_keys", side_effect=lose_focus_and_escape):
+            with self.assertRaises(StopRun):
+                import_lines(g, dialog.actions(), self.xlsx, 1)
+        self.assertFalse(dialog.path_box_clicked)
 
     def test_focus_lost_while_reading_the_path_back_stops_before_open_is_clicked(self):
         dialog = FakeDialog(row_count=1)
