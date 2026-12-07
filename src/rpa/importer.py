@@ -70,6 +70,7 @@ def import_lines(
     chunk_size: int = 8,
     dialog_wait_seconds: float = 10,
     import_wait_seconds: float = 60,
+    check_popups: Callable[[], None] = lambda: None,
 ) -> int:
     """Import `xlsx` into Candata and verify the row count against
     `expected_rows` (the number of `lines` in shipment.json).
@@ -79,43 +80,65 @@ def import_lines(
     path read back does not match what was typed, the import does not finish
     within `import_wait_seconds`, or the imported row count does not match
     `expected_rows`. Raises `StopRun` (via `guard`) if Esc is pressed, focus is
-    lost, or an unexpected window appears, same as text_fields.py.
+    lost, or `check_popups` (if given -- a no-op by default, since this module
+    has no pywinauto of its own to enumerate windows with) raises one itself,
+    for an unexpected window appearing mid-import. All of these are checked
+    before every click and on every poll of a wait, not just once at the
+    start: the file dialog and import waits can run up to a minute, long
+    enough for focus to move or a popup to appear partway through.
     """
-    guard.check()
-    guard.check_focus()
 
+    def tick() -> None:
+        guard.check()
+        guard.check_focus()
+        check_popups()
+
+    tick()
     if not xlsx.is_file():
         raise ImporterError(f"{xlsx} does not exist")
     path = str(xlsx.resolve())
 
     actions.click_import_button()
-    guard.check()
-    guard.wait_until(actions.dialog_is_open, timeout=dialog_wait_seconds, what="import file dialog")
+    tick()
+    guard.wait_until(
+        lambda: (tick(), actions.dialog_is_open())[-1],
+        timeout=dialog_wait_seconds,
+        what="import file dialog",
+    )
 
     escaped = escape_for_type_keys(path)
     actions.click_path_box()
-    guard.check()
+    tick()
     actions.select_all_path()
-    guard.check()
+    tick()
     for chunk in chunk_keys(escaped, chunk_size):
         actions.type_keys(chunk)
-        guard.check()
+        tick()
 
     read_back = actions.read_path()
     if read_back != path:
         raise ImporterError(f"file dialog shows {read_back!r} after typing {path!r}")
 
     actions.click_open()
-    guard.check()
+    tick()
     guard.wait_until(
-        lambda: not actions.dialog_is_open(),
+        lambda: (tick(), not actions.dialog_is_open())[-1],
         timeout=dialog_wait_seconds,
         what="import file dialog to close",
     )
 
-    imported = guard.wait_until(
-        actions.read_row_count, timeout=import_wait_seconds, what="import to finish"
+    def poll_row_count() -> tuple[int] | None:
+        tick()
+        value = actions.read_row_count()
+        # `wait_until` only accepts a truthy result, so a genuine 0 (Candata
+        # imported nothing) must not look like "not ready yet" the way `None`
+        # does: wrap it in a 1-tuple, always truthy even for (0,).
+        return None if value is None else (value,)
+
+    (imported,) = guard.wait_until(
+        poll_row_count, timeout=import_wait_seconds, what="import to finish"
     )
+    tick()  # a stop signal set exactly as the count became ready must still win
     if imported != expected_rows:
         raise ImporterError(
             f"imported {imported} row(s), expected {expected_rows}; check Candata by hand, "

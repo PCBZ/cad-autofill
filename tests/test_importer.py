@@ -155,6 +155,59 @@ class ImportLinesTests(unittest.TestCase):
         with self.assertRaises(ImporterError):
             import_lines(guard(), dialog.actions(), self.xlsx, 0)
 
+    def test_an_actual_zero_row_count_is_reported_promptly_not_timed_out(self):
+        # A genuine "Candata imported 0 rows" must reach the comparison as soon
+        # as it is read, not be mistaken for "not ready yet" and wait out the
+        # whole timeout before stopping some other way.
+        dialog = FakeDialog(row_count=0)
+        with self.assertRaises(ImporterError) as ctx:
+            import_lines(guard(), dialog.actions(), self.xlsx, 2, import_wait_seconds=5)
+        self.assertIn("imported 0", str(ctx.exception))
+
+    def test_stop_set_exactly_as_the_row_count_becomes_ready_still_wins(self):
+        dialog = FakeDialog(row_count=None)
+        g = guard()
+
+        def read_row_count():
+            dialog.row_count = 2
+            g.stop("'esc' was pressed")
+            return dialog.row_count
+
+        actions = dialog.actions()
+        actions.read_row_count = read_row_count
+        with self.assertRaises(StopRun):
+            import_lines(g, actions, self.xlsx, 2, import_wait_seconds=5)
+
+    def test_focus_is_checked_before_every_click_and_poll(self):
+        dialog = FakeDialog(row_count=1)
+        g = guard()
+        checks = []
+        real_check_focus = g.check_focus
+
+        def counting_check_focus():
+            checks.append(1)
+            real_check_focus()
+
+        g.check_focus = counting_check_focus
+        import_lines(g, dialog.actions(), self.xlsx, 1)
+        self.assertGreater(len(checks), 5)
+
+    def test_check_popups_is_called_throughout(self):
+        dialog = FakeDialog(row_count=1)
+        calls = []
+        import_lines(guard(), dialog.actions(), self.xlsx, 1, check_popups=lambda: calls.append(1))
+        self.assertGreater(len(calls), 5)
+
+    def test_check_popups_raising_stops_the_run(self):
+        dialog = FakeDialog(row_count=1)
+
+        def boom():
+            raise RuntimeError("unexpected window")
+
+        with self.assertRaises(RuntimeError):
+            import_lines(guard(), dialog.actions(), self.xlsx, 1, check_popups=boom)
+        self.assertFalse(dialog.import_clicked)
+
 
 if __name__ == "__main__":
     unittest.main()

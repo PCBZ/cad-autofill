@@ -33,6 +33,12 @@ config/header_fields.toml (`src/rpa/locate.py` reads both the same way):
 Add the dialog's title (config/import_controls.toml's `dialog_title`, and any
 import-result dialog) to `[rpa] expected_windows` in config/settings.toml too.
 
+A window that appears mid-import and is neither one Candata already had open
+nor in that list (any other Candata dialog, an error popup, ...) is treated
+as unexpected: a screenshot goes to output/<shipment>/screenshots/ and the run
+stops, rather than reporting PASS or FAIL for whatever the row count happened
+to read.
+
 Usage
 -----
 1. Run `python main.py extract <shipment>` first, so
@@ -53,26 +59,37 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from src.excel_writer import FILE_NAME
 from src.rpa.importer import ImportActions, ImporterError, import_lines
 from src.rpa.locate import ConfigError, PywinautoView, load_config, resolve_control
 from src.rpa.safety import SafetyGuard, StopRun
 from tools.dry_run_common import find_target, print_results, read_toml, wait_for_focus
+from tools.scan_candata_controls import enumerate_windows
 
+# Duplicated from src.excel_writer.FILE_NAME rather than imported: excel_writer imports
+# openpyxl, which the Candata (fill-only) machine's requirements-fill.txt does not
+# install, and this script must still run there.
+FILE_NAME = "invoice_lines.xlsx"
 DEFAULT_CONFIG = Path("config/import_controls.toml")
 DEFAULT_SETTINGS = Path("config/settings.toml")
 
 
 def _pywinauto_actions(
-    config: dict, main_root: PywinautoView, dialog_backend: str, dialog_title: str
+    config: dict, main_root: PywinautoView, dialog_backend: str, dialog_title: str, target_pid: int
 ):
     import pywinauto
 
-    dialog_spec = pywinauto.Desktop(backend=dialog_backend).window(title=dialog_title)
+    dialog_spec = pywinauto.Desktop(backend=dialog_backend).window(
+        title=dialog_title, process=target_pid
+    )
     state: dict[str, object] = {"root": None}
 
     def dialog_is_open() -> bool:
-        exists = dialog_spec.exists()
+        try:
+            exists = dialog_spec.exists()
+        except pywinauto.ElementAmbiguousError as exc:
+            # Candata itself somehow has two windows with this title at once; a
+            # person needs to look, same as any other unexpected UI state.
+            raise ImporterError(f"more than one window titled {dialog_title!r}: {exc}") from exc
         state["root"] = PywinautoView(dialog_spec.wrapper_object()) if exists else None
         return exists
 
@@ -189,6 +206,15 @@ def main(argv=None) -> int:
         return 1
     control_wait = settings.get("timeouts", {}).get("control_wait_seconds", 10)
     import_wait = settings.get("timeouts", {}).get("import_wait_seconds", 60)
+    screenshots = args.output_dir / "screenshots"
+
+    def list_titles() -> list[str]:
+        return [c.title for c in enumerate_windows() if c.pid == target.pid and not c.minimized]
+
+    def screenshot(path: str) -> None:
+        import pyautogui
+
+        pyautogui.screenshot(path)
 
     results: list[tuple[str, str]] = []
     guard = SafetyGuard(target.pid)
@@ -201,7 +227,30 @@ def main(argv=None) -> int:
             guard.check_focus()
             main_root = PywinautoView(wrapper)
 
-            actions = _pywinauto_actions(config, main_root, backend, dialog_title)
+            # Allowed windows: whatever Candata already has open (a baseline snapshot,
+            # taken right before the first click, same as
+            # tools/check_candata_fields.py -- this does not depend on knowing
+            # Candata's exact window titles ahead of time), plus config/settings.toml's
+            # own list, plus the file dialog this run itself expects to open.
+            baseline = (
+                set(list_titles())
+                | set(settings.get("rpa", {}).get("expected_windows", []))
+                | {dialog_title}
+            )
+
+            def is_expected(title: str) -> bool:
+                return title in baseline
+
+            def check_popups() -> None:
+                screenshots.mkdir(parents=True, exist_ok=True)
+                guard.check_for_unknown_windows(
+                    is_expected,
+                    list_titles=list_titles,
+                    screenshot=screenshot,
+                    screenshot_path=str(screenshots / "demo_import_popup.png"),
+                )
+
+            actions = _pywinauto_actions(config, main_root, backend, dialog_title, target.pid)
             try:
                 imported = import_lines(
                     guard,
@@ -210,6 +259,7 @@ def main(argv=None) -> int:
                     expected_rows,
                     dialog_wait_seconds=control_wait,
                     import_wait_seconds=import_wait,
+                    check_popups=check_popups,
                 )
                 results.append(("invoice_lines.xlsx", f"PASS: imported {imported} row(s)"))
             except ImporterError as exc:
