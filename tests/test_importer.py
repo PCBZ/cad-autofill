@@ -164,6 +164,23 @@ class ImportLinesTests(unittest.TestCase):
             import_lines(guard(), dialog.actions(), self.xlsx, 2, import_wait_seconds=5)
         self.assertIn("imported 0", str(ctx.exception))
 
+    def test_focus_lost_while_reading_the_path_back_stops_before_open_is_clicked(self):
+        dialog = FakeDialog(row_count=1)
+        current_pid = [1234]
+        g = SafetyGuard(1234, get_foreground_pid=lambda: current_pid[0])
+        actions = dialog.actions()
+        real_read_path = actions.read_path
+
+        def read_path_then_lose_focus():
+            value = real_read_path()
+            current_pid[0] = 9999  # some other window took focus during the read
+            return value
+
+        actions.read_path = read_path_then_lose_focus
+        with self.assertRaises(StopRun):
+            import_lines(g, actions, self.xlsx, 1)
+        self.assertFalse(dialog.open_clicked)
+
     def test_stop_set_exactly_as_the_row_count_becomes_ready_still_wins(self):
         dialog = FakeDialog(row_count=None)
         g = guard()

@@ -33,6 +33,13 @@ config/header_fields.toml (`src/rpa/locate.py` reads both the same way):
 Add the dialog's title (config/import_controls.toml's `dialog_title`, and any
 import-result dialog) to `[rpa] expected_windows` in config/settings.toml too.
 
+This script looks up the file dialog scoped to Candata's own process ID
+(`process=target.pid`), assuming the dialog runs in-process (true for a
+standard native "File Open" dialog, e.g. via IFileDialog). Confirm this on
+the real machine during step 2: if the dialog never seems to appear even
+though it visibly is, it may run in a separate process, and the `process=`
+filter in `_pywinauto_actions` needs removing or adjusting.
+
 A window that appears mid-import and is neither one Candata already had open
 nor in that list (any other Candata dialog, an error popup, ...) is treated
 as unexpected: a screenshot goes to output/<shipment>/screenshots/ and the run
@@ -55,6 +62,7 @@ import argparse
 import json
 import sys
 import tomllib
+from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -232,16 +240,37 @@ def main(argv=None) -> int:
             # tools/check_candata_fields.py -- this does not depend on knowing
             # Candata's exact window titles ahead of time), plus config/settings.toml's
             # own list, plus the file dialog this run itself expects to open.
-            baseline = (
-                set(list_titles())
-                | set(settings.get("rpa", {}).get("expected_windows", []))
-                | {dialog_title}
-            )
-
-            def is_expected(title: str) -> bool:
-                return title in baseline
+            #
+            # Counted, not just a set: a title is checked by itself (SafetyGuard.
+            # check_for_unknown_windows takes titles, not window identities -- the same
+            # limitation tools/check_candata_fields.py has), so a *second* window
+            # reusing a baseline title would otherwise pass unnoticed; this at least
+            # catches one baseline title appearing more times in one check than it did
+            # in the baseline. It does not catch a popup that reuses one of
+            # [rpa] expected_windows' or dialog_title's names exactly -- those stay
+            # allowed at any count on purpose, since the whole point of
+            # [rpa] expected_windows is "this title is always fine, however often it
+            # appears." Closing that gap needs SafetyGuard.check_for_unknown_windows to
+            # key on window identity (hwnd/pid), not title; that is a shared-safety.py
+            # change beyond this issue's scope (tracked separately).
+            baseline_counts = Counter(list_titles())
+            always_allowed = set(settings.get("rpa", {}).get("expected_windows", [])) | {
+                dialog_title
+            }
 
             def check_popups() -> None:
+                # Fresh each call: this counts one check_for_unknown_windows snapshot's
+                # titles, not a running total across the whole import (every expected
+                # window is present on every poll; a cumulative count would eventually
+                # flag it).
+                seen: Counter[str] = Counter()
+
+                def is_expected(title: str) -> bool:
+                    if title in always_allowed:
+                        return True
+                    seen[title] += 1
+                    return seen[title] <= baseline_counts[title]
+
                 screenshots.mkdir(parents=True, exist_ok=True)
                 guard.check_for_unknown_windows(
                     is_expected,

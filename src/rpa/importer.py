@@ -119,6 +119,7 @@ def import_lines(
     if read_back != path:
         raise ImporterError(f"file dialog shows {read_back!r} after typing {path!r}")
 
+    tick()  # read_path() itself was not checked; do not click Open on stale state
     actions.click_open()
     tick()
     guard.wait_until(
