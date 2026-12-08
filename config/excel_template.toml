@@ -1,15 +1,16 @@
-# Issue #11: the invoice-lines import file excel_writer.py writes (output/<shipment>/invoice_lines.xlsx).
-# DRAFT: the headings, their order and the formats below follow our own Line fields
-# (src/schema.py), not yet Candata's template. Before the first import, check them
-# against Candata's help article "Shipment Invoice details loading via Excel/CSV
-# spreadsheets" or a blank template from the import screen, then set status = "confirmed".
+# Issue #11/#22: the invoice-lines import file excel_writer.py writes (output/<shipment>/invoice_lines.xlsx).
+# CONFIRMED against Candata's real import template (2026-12-07, business confirmation from
+# the Candata user): exactly these 5 columns, in this order. Candata's template repeats the
+# English goods description heading in two columns; both get the same value (confirmed).
+# Country of origin, unit, unit price and an explicit line number are not part of Candata's
+# Excel import -- they are still extracted into shipment.json, just not written here.
 # Changing a heading, the order or a format only needs this file, not code.
 
 [meta]
-status = "draft"   # "draft" until checked against Candata's template
-sheet = "Invoice Details"
+status = "confirmed"
+sheet = "Invoice Details"   # TODO: confirm the exact sheet/tab name if Candata's import checks it
 
-# One [[column]] per column, in the order Candata expects.
+# One [[column]] per column, in the order Candata expects. A heading may repeat (see below).
 #   heading  the text in row 1
 #   field    the src.schema.Line field written below it
 #   type     text: written as text, so leading zeros and dots survive (HS codes)
@@ -17,12 +18,12 @@ sheet = "Invoice Details"
 #   format   Excel number format for decimal columns (optional)
 
 [[column]]
-heading = "Line"
-field = "line_no"
-type = "integer"
+heading = "英文产品名称"
+field = "description"
+type = "text"
 
 [[column]]
-heading = "Description"
+heading = "英文产品名称"   # same heading, same value as the column above (confirmed)
 field = "description"
 type = "text"
 
@@ -32,28 +33,12 @@ field = "hs_code"   # as printed on the invoice; not corrected (design doc, scop
 type = "text"
 
 [[column]]
-heading = "Country of Origin"
-field = "country_of_origin"
-type = "text"
-
-[[column]]
-heading = "Quantity"
+heading = "数量"
 field = "quantity"
 type = "decimal"
 
 [[column]]
-heading = "Unit"
-field = "unit"      # as on the invoice; the Candata unit code comes with Jev (#19)
-type = "text"
-
-[[column]]
-heading = "Unit Price"
-field = "unit_price"
-type = "decimal"
-format = "0.00##"
-
-[[column]]
-heading = "Amount"
+heading = "总金额"
 field = "amount"
 type = "decimal"
 format = "0.00"
