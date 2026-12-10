@@ -49,6 +49,7 @@ from src.rpa.safety import (
     AlreadyRunning,
     SafetyGuard,
     StopRun,
+    WindowId,
     acquire_single_instance_lock,
     release_single_instance_lock,
 )
@@ -137,30 +138,36 @@ def demo_unknown_window(guard: SafetyGuard, target_pid: int, expected_titles: li
     out_dir.mkdir(exist_ok=True)
     screenshot_path = str(out_dir / "rpa_safety_demo_popup.png")
 
-    def list_titles() -> list[str]:
+    def list_windows() -> list[WindowId]:
         # Scoped to the target process's own windows: the console running this
         # script (and every other open app) must not itself count as unexpected.
-        return [c.title for c in enumerate_windows() if c.pid == target_pid and not c.minimized]
+        return [
+            WindowId(c.hwnd, c.title)
+            for c in enumerate_windows()
+            if c.pid == target_pid and not c.minimized
+        ]
 
     # The target process typically has its own always-present helper windows
     # (a GDI+ window, an IME window, a toolkit window, ...) that are not the
     # window you'd type `expected_titles` for and are not "popups" either.
-    # Snapshot them now as a baseline so only a window that appears LATER
-    # (or is blank/missing) counts as unexpected.
-    baseline_titles = set(list_titles())
+    # Snapshot them now as a baseline (by hwnd, issue #73, so a later window
+    # that merely reuses one of their titles is not mistaken for one of them)
+    # so only a window that appears LATER (or is blank/missing) counts as
+    # unexpected.
+    baseline_hwnds = {w.hwnd for w in list_windows()}
 
     def screenshot(path: str) -> None:
         import pyautogui
 
         pyautogui.screenshot(path)
 
-    def is_expected(title: str) -> bool:
-        return title in baseline_titles or _title_is_expected(title, expected_titles)
+    def is_expected(window: WindowId) -> bool:
+        return window.hwnd in baseline_hwnds or _title_is_expected(window.title, expected_titles)
 
     try:
         guard.check_for_unknown_windows(
             is_expected,
-            list_titles=list_titles,
+            list_windows=list_windows,
             screenshot=screenshot,
             screenshot_path=screenshot_path,
         )
@@ -178,7 +185,7 @@ def demo_unknown_window(guard: SafetyGuard, target_pid: int, expected_titles: li
     try:
         guard.check_for_unknown_windows(
             is_expected,
-            list_titles=list_titles,
+            list_windows=list_windows,
             screenshot=screenshot,
             screenshot_path=screenshot_path,
         )

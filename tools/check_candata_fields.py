@@ -30,7 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.rpa.locate import ConfigError, PywinautoView, check_screen, load_config, walk
-from src.rpa.safety import SafetyGuard, StopRun
+from src.rpa.safety import SafetyGuard, StopRun, WindowId
 from tools.scan_candata_controls import enumerate_windows, pick_target, print_candidates
 
 DEFAULT_CONFIG = Path("config/header_fields.toml")
@@ -65,13 +65,19 @@ def _check_focus_and_popups(guard: SafetyGuard, target_pid: int) -> None:
     _wait_for_focus(guard, target_pid)
     guard.check_focus()
 
-    def list_titles() -> list[str]:
-        return [c.title for c in enumerate_windows() if c.pid == target_pid and not c.minimized]
+    def list_windows() -> list[WindowId]:
+        return [
+            WindowId(c.hwnd, c.title)
+            for c in enumerate_windows()
+            if c.pid == target_pid and not c.minimized
+        ]
 
-    baseline = set(list_titles())
+    # By hwnd, not title (issue #73): a later window that merely reuses one of
+    # these titles is not mistaken for one of these already-open windows.
+    baseline_hwnds = {w.hwnd for w in list_windows()}
 
-    def is_expected(title: str) -> bool:
-        return title in baseline
+    def is_expected(window: WindowId) -> bool:
+        return window.hwnd in baseline_hwnds
 
     def screenshot(path: str) -> None:
         import pyautogui
@@ -82,7 +88,7 @@ def _check_focus_and_popups(guard: SafetyGuard, target_pid: int) -> None:
     out_dir.mkdir(exist_ok=True)
     guard.check_for_unknown_windows(
         is_expected,
-        list_titles=list_titles,
+        list_windows=list_windows,
         screenshot=screenshot,
         screenshot_path=str(out_dir / "check_candata_fields_popup.png"),
     )

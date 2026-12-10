@@ -69,7 +69,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.rpa.importer import ImportActions, ImporterError, import_lines
 from src.rpa.locate import ConfigError, PywinautoView, load_config, resolve_control
-from src.rpa.safety import SafetyGuard, StopRun
+from src.rpa.safety import SafetyGuard, StopRun, WindowId
 from tools.dry_run_common import find_target, print_results, read_toml, wait_for_focus
 from tools.scan_candata_controls import enumerate_windows
 
@@ -216,8 +216,12 @@ def main(argv=None) -> int:
     import_wait = settings.get("timeouts", {}).get("import_wait_seconds", 60)
     screenshots = args.output_dir / "screenshots"
 
-    def list_titles() -> list[str]:
-        return [c.title for c in enumerate_windows() if c.pid == target.pid and not c.minimized]
+    def list_windows() -> list[WindowId]:
+        return [
+            WindowId(c.hwnd, c.title)
+            for c in enumerate_windows()
+            if c.pid == target.pid and not c.minimized
+        ]
 
     def screenshot(path: str) -> None:
         import pyautogui
@@ -235,46 +239,34 @@ def main(argv=None) -> int:
             guard.check_focus()
             main_root = PywinautoView(wrapper)
 
-            # Allowed windows: whatever Candata already has open (a baseline snapshot,
-            # taken right before the first click, same as
+            # Allowed windows: whatever Candata already has open, matched by hwnd (a
+            # baseline snapshot, taken right before the first click, same as
             # tools/check_candata_fields.py -- this does not depend on knowing
-            # Candata's exact window titles ahead of time), plus config/settings.toml's
-            # own list, plus the file dialog this run itself expects to open.
-            #
-            # Counted, not just a set: a title is checked by itself (SafetyGuard.
-            # check_for_unknown_windows takes titles, not window identities -- the same
-            # limitation tools/check_candata_fields.py has), so a *second* window
-            # reusing a baseline title would otherwise pass unnoticed; this at least
-            # catches one baseline title appearing more times in one check than it did
-            # in the baseline. It does not catch a popup that reuses one of
-            # [rpa] expected_windows' or dialog_title's names exactly -- those stay
-            # allowed at any count on purpose, since the whole point of
-            # [rpa] expected_windows is "this title is always fine, however often it
-            # appears." Closing that gap needs SafetyGuard.check_for_unknown_windows to
-            # key on window identity (hwnd/pid), not title; that is a shared-safety.py
-            # change beyond this issue's scope (tracked separately).
-            baseline_counts = Counter(list_titles())
-            always_allowed = set(settings.get("rpa", {}).get("expected_windows", [])) | {
+            # Candata's exact window titles ahead of time, and a *different* window
+            # later reusing one of these titles is not mistaken for one of them,
+            # issue #73), plus config/settings.toml's own list and the file dialog's
+            # own title, allowed by title but only while exactly one window currently
+            # has it: two windows sharing one of those exact titles at once is itself
+            # suspicious (an impostor, or Candata somehow opening it twice) and is not
+            # silently let through just because the title is normally fine.
+            baseline_hwnds = {w.hwnd for w in list_windows()}
+            always_allowed_titles = set(settings.get("rpa", {}).get("expected_windows", [])) | {
                 dialog_title
             }
 
             def check_popups() -> None:
-                # Fresh each call: this counts one check_for_unknown_windows snapshot's
-                # titles, not a running total across the whole import (every expected
-                # window is present on every poll; a cumulative count would eventually
-                # flag it).
-                seen: Counter[str] = Counter()
+                current = list_windows()
+                title_counts = Counter(w.title for w in current)
 
-                def is_expected(title: str) -> bool:
-                    if title in always_allowed:
+                def is_expected(window: WindowId) -> bool:
+                    if window.hwnd in baseline_hwnds:
                         return True
-                    seen[title] += 1
-                    return seen[title] <= baseline_counts[title]
+                    return window.title in always_allowed_titles and title_counts[window.title] == 1
 
                 screenshots.mkdir(parents=True, exist_ok=True)
                 guard.check_for_unknown_windows(
                     is_expected,
-                    list_titles=list_titles,
+                    list_windows=lambda: current,
                     screenshot=screenshot,
                     screenshot_path=str(screenshots / "demo_import_popup.png"),
                 )
