@@ -10,11 +10,11 @@ import tomllib
 from pathlib import Path
 from typing import Literal
 
-from openpyxl import Workbook
-from openpyxl.cell import Cell
+import xlsxwriter
 from pydantic import Field, ValidationError, model_validator
+from xlsxwriter.format import Format
 
-from src.schema import Line, Scalar, Strict
+from src.schema import Line, Strict
 
 TEMPLATE = Path(__file__).resolve().parent.parent / "config" / "excel_template.toml"
 FILE_NAME = "invoice_lines.xlsx"
@@ -96,33 +96,34 @@ def load_template(path: Path | None = None) -> Template:
 
 
 def write_lines(lines: list[Line], path: Path, template: Template) -> int:
-    """Write one row per line under the headings; return the number of rows written."""
-    workbook = Workbook()
-    sheet = workbook.active
-    sheet.title = template.meta.sheet
-    sheet.append([c.heading for c in template.column])
-    for line in sorted(lines, key=lambda line: line.line_no):
-        sheet.append([_value(getattr(line, c.field), c) for c in template.column])
-    for row in sheet.iter_rows(min_row=2):
-        for cell, column in zip(row, template.column, strict=True):
-            _format(cell, column)
+    """Write one row per line under the headings; return the number of rows written.
+
+    Written with XlsxWriter, not openpyxl: openpyxl stores every text cell as an inline
+    string, which Candata's Details Importer reads as empty, while XlsxWriter uses a
+    shared-strings table the way Excel itself does.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    workbook.save(path)
+    workbook = xlsxwriter.Workbook(str(path))
+    sheet = workbook.add_worksheet(template.meta.sheet)
+    formats = [_format(workbook, column) for column in template.column]
+    for col, column in enumerate(template.column):
+        sheet.write_string(0, col, column.heading)
+    for row, line in enumerate(sorted(lines, key=lambda line: line.line_no), start=1):
+        for col, column in enumerate(template.column):
+            value = getattr(line, column.field)
+            if column.type == "text":
+                # write_string, never write: a string starting with "=" stays text.
+                sheet.write_string(row, col, str(value), formats[col])
+            else:
+                number = int(value) if column.type == "integer" else float(value)
+                sheet.write_number(row, col, number, formats[col])
+    workbook.close()
     return len(lines)
 
 
-def _value(value: Scalar, column: Column) -> Scalar:
+def _format(workbook: xlsxwriter.Workbook, column: Column) -> Format | None:
     if column.type == "text":
-        return str(value)
-    if column.type == "integer":
-        return int(value)
-    return float(value)
-
-
-def _format(cell: Cell, column: Column) -> None:
-    if column.type == "text":
-        cell.number_format = TEXT_FORMAT
-        # openpyxl stores a string starting with "=" as a formula; keep it as text.
-        cell.data_type = "s"
-    elif column.format:
-        cell.number_format = column.format
+        return workbook.add_format({"num_format": TEXT_FORMAT})
+    if column.format:
+        return workbook.add_format({"num_format": column.format})
+    return None
