@@ -1,5 +1,5 @@
-"""Offline tests for src.rpa.importer: a fake import dialog, no pywinauto, no
-Candata, no real keypresses or clicks."""
+"""Offline tests for src.rpa.importer: a fake Candata Details Importer, no pywinauto,
+no Candata, no real keypresses or clicks."""
 
 import re
 import tempfile
@@ -7,8 +7,27 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from src.rpa.importer import ImportActions, ImporterError, import_lines
+from src.rpa.importer import (
+    FILE_DIALOG_PATH,
+    IMPORT_BUTTON,
+    OK_BUTTON,
+    ImportActions,
+    ImporterError,
+    ImportSettings,
+    import_lines,
+)
 from src.rpa.safety import SafetyGuard, StopRun
+
+MAPPING = ("Product Description", "Product Number", "Classification", "Quantity", "Total Value")
+SETTINGS = ImportSettings(
+    skip_top_rows=1,
+    defaults=(
+        ("default_vfd", "13"),
+        ("default_tariff_treatment", "2"),
+        ("default_country_of_origin", "CN"),
+    ),
+    column_mapping=MAPPING,
+)
 
 
 def guard(target_pid: int = 1234) -> SafetyGuard:
@@ -17,54 +36,62 @@ def guard(target_pid: int = 1234) -> SafetyGuard:
     return SafetyGuard(target_pid, get_foreground_pid=lambda: target_pid)
 
 
-class FakeDialog:
-    """A fake file-open dialog plus a fake import result: tracks what was
-    clicked/typed, and what each read returns. type_keys appends unescaped
-    text, like a real box accumulating keystrokes after Ctrl+A cleared it."""
+class FakeCandata:
+    """An empty CCI plus its Details Importer and file dialog, behaving the way the
+    real ones did on the machine: the preview shows the heading row until Skip Rows
+    Top is 1, typed text accumulates after select-all clears a box, and OK imports
+    the previewed rows."""
 
-    def __init__(self, *, row_count: int | None = 0):
-        self.import_clicked = False
-        self.open_clicked = False
-        self.path_box_clicked = False
-        self.path_selected = False
-        self.path = ""
-        self.typed_chunks: list[str] = []
-        self.dialog_open = False
-        self.override_read_path: str | None = None
-        self.row_count = row_count  # None: import not finished yet
+    def __init__(self, *, data_rows: int = 2, total: str = "3.00", mapping=MAPPING):
+        self.data_rows = data_rows
+        self.total_after_import = total
+        self.mapping = list(mapping)
+        self.windows: set[str] = set()
+        self.text = {"lines": "0", "total_amount": "0.00", "file_name": "", "skip_top_rows": "0"}
+        self.enabled = {IMPORT_BUTTON: True}
+        self.clicks: list[str] = []
+        self.typed: dict[str, list[str]] = {}
+        self.override_text: dict[str, str] = {}
+
+    def preview(self) -> int:
+        if not self.text["file_name"]:
+            return 0
+        return self.data_rows + 1 - int(self.text["skip_top_rows"] or 0)
 
     def actions(self) -> ImportActions:
-        def click_import_button():
-            self.import_clicked = True
-            self.dialog_open = True
+        def click(control):
+            self.clicks.append(control)
+            if control == IMPORT_BUTTON:
+                self.windows.add("importer")
+            elif control == "browse_button":
+                self.windows.add("file_dialog")
+            elif control == "file_dialog_open":
+                self.windows.discard("file_dialog")
+                self.text["file_name"] = self.text.get(FILE_DIALOG_PATH, "")
+            elif control == OK_BUTTON:
+                self.windows.discard("importer")
+                self.text["lines"] = str(self.preview())
+                self.text["total_amount"] = self.total_after_import
 
-        def click_path_box():
-            self.path_box_clicked = True
+        def select_all(control):
+            self.text[control] = ""
 
-        def select_all_path():
-            self.path_selected = True
-            self.path = ""
+        def type_keys(control, chunk):
+            self.typed.setdefault(control, []).append(chunk)
+            self.text[control] = self.text.get(control, "") + re.sub(r"\{(.)\}", r"\1", chunk)
 
-        def type_keys(chunk):
-            self.typed_chunks.append(chunk)
-            self.path += re.sub(r"\{(.)\}", r"\1", chunk)
-
-        def read_path():
-            return self.override_read_path if self.override_read_path is not None else self.path
-
-        def click_open():
-            self.open_clicked = True
-            self.dialog_open = False
+        def read_text(control):
+            return self.override_text.get(control, self.text.get(control, ""))
 
         return ImportActions(
-            click_import_button=click_import_button,
-            dialog_is_open=lambda: self.dialog_open,
-            click_path_box=click_path_box,
-            select_all_path=select_all_path,
+            window_open=lambda name: name in self.windows,
+            is_enabled=lambda control: self.enabled.get(control, True),
+            click=click,
+            select_all=select_all,
             type_keys=type_keys,
-            read_path=read_path,
-            click_open=click_open,
-            read_row_count=lambda: self.row_count,
+            read_text=read_text,
+            column_mapping=lambda: list(self.mapping),
+            preview_rows=self.preview,
         )
 
 
@@ -75,115 +102,218 @@ class ImportLinesTests(unittest.TestCase):
         self.xlsx = Path(self.tmp.name) / "invoice_lines.xlsx"
         self.xlsx.write_bytes(b"fake xlsx")
 
-    def test_imports_and_verifies_the_row_count(self):
-        dialog = FakeDialog(row_count=2)
-        imported = import_lines(guard(), dialog.actions(), self.xlsx, 2)
-        self.assertEqual(imported, 2)
-        self.assertTrue(dialog.import_clicked)
-        self.assertTrue(dialog.open_clicked)
-        self.assertTrue(dialog.path_box_clicked)
-        self.assertTrue(dialog.path_selected)
-        self.assertEqual(dialog.path, str(self.xlsx.resolve()))
+    def run_import(self, candata, expected_rows=2, g=None, actions=None, **kwargs):
+        return import_lines(
+            g or guard(),
+            actions or candata.actions(),
+            self.xlsx,
+            expected_rows,
+            SETTINGS,
+            **kwargs,
+        )
+
+    def test_imports_and_verifies_count_and_total(self):
+        candata = FakeCandata(data_rows=2, total="3.00")
+        self.assertEqual(self.run_import(candata, expected_total=3.0), 2)
+        self.assertEqual(candata.clicks[:3], [IMPORT_BUTTON, "browse_button", FILE_DIALOG_PATH])
+        self.assertEqual(candata.clicks[-1], OK_BUTTON)
+        self.assertEqual(candata.text["file_name"], str(self.xlsx.resolve()))
+        self.assertEqual(candata.text["skip_top_rows"], "1")
+        self.assertEqual(candata.text["default_vfd"], "13")
+        self.assertEqual(candata.text["default_tariff_treatment"], "2")
+        self.assertEqual(candata.text["default_country_of_origin"], "CN")
 
     def test_missing_xlsx_stops_before_any_click(self):
-        missing = Path(self.tmp.name) / "does_not_exist.xlsx"
-        dialog = FakeDialog()
+        candata = FakeCandata()
+        self.xlsx.unlink()
         with self.assertRaises(ImporterError):
-            import_lines(guard(), dialog.actions(), missing, 2)
-        self.assertFalse(dialog.import_clicked)
+            self.run_import(candata)
+        self.assertEqual(candata.clicks, [])
 
-    def test_path_read_back_mismatch_stops(self):
-        dialog = FakeDialog(row_count=2)
-        dialog.override_read_path = "something else entirely"
-        with self.assertRaises(ImporterError):
-            import_lines(guard(), dialog.actions(), self.xlsx, 2)
-        self.assertFalse(dialog.open_clicked)  # never pressed Open on a wrong path
+    def test_greyed_out_import_button_stops_before_clicking_it(self):
+        candata = FakeCandata()
+        candata.enabled[IMPORT_BUTTON] = False
+        with self.assertRaisesRegex(ImporterError, "greyed out"):
+            self.run_import(candata)
+        self.assertEqual(candata.clicks, [])
 
-    def test_dialog_never_appearing_times_out(self):
-        dialog = FakeDialog()
-        actions = dialog.actions()
-        actions.dialog_is_open = lambda: False  # never opens
+    def test_unreadable_lines_count_stops_before_any_click(self):
+        candata = FakeCandata()
+        candata.override_text["lines"] = ""
+        with self.assertRaisesRegex(ImporterError, "Lines count"):
+            self.run_import(candata)
+        self.assertEqual(candata.clicks, [])
+
+    def test_path_read_back_mismatch_stops_before_open(self):
+        candata = FakeCandata()
+        candata.override_text[FILE_DIALOG_PATH] = "something else"
+        with self.assertRaisesRegex(ImporterError, "file_dialog_path shows"):
+            self.run_import(candata)
+        self.assertNotIn("file_dialog_open", candata.clicks)
+
+    def test_a_default_that_does_not_read_back_stops_before_ok(self):
+        candata = FakeCandata()
+        candata.override_text["default_vfd"] = "1"
+        with self.assertRaisesRegex(ImporterError, "default_vfd shows '1'"):
+            self.run_import(candata)
+        self.assertNotIn(OK_BUTTON, candata.clicks)
+
+    def test_wrong_column_mapping_stops_before_ok(self):
+        candata = FakeCandata(mapping=["Ignore"] * 5)
+        with self.assertRaisesRegex(ImporterError, "Nothing was imported: set the columns"):
+            self.run_import(candata)
+        self.assertNotIn(OK_BUTTON, candata.clicks)
+
+    def test_preview_row_count_mismatch_stops_before_ok(self):
+        candata = FakeCandata(data_rows=3)
+        with self.assertRaisesRegex(ImporterError, "preview shows 3 row"):
+            self.run_import(candata, expected_rows=2)
+        self.assertNotIn(OK_BUTTON, candata.clicks)
+
+    def test_importer_never_appearing_times_out(self):
+        candata = FakeCandata()
+        actions = candata.actions()
+        actions.window_open = lambda name: False
         with self.assertRaises(StopRun):
-            import_lines(guard(), actions, self.xlsx, 2, dialog_wait_seconds=0.05)
+            self.run_import(candata, actions=actions, dialog_wait_seconds=0.05)
+        self.assertNotIn("browse_button", candata.clicks)
 
-    def test_row_count_mismatch_stops(self):
-        dialog = FakeDialog(row_count=3)
+    def test_importer_showing_a_different_path_times_out_before_typing_defaults(self):
+        candata = FakeCandata()
+        candata.override_text["file_name"] = "C:\\other.xlsx"
+        with self.assertRaises(StopRun):
+            self.run_import(candata, dialog_wait_seconds=0.05)
+        self.assertNotIn("skip_top_rows", candata.clicks)
+
+    def test_imported_count_mismatch_stops(self):
+        candata = FakeCandata(data_rows=2)
+        actions = candata.actions()
+        real_click = actions.click
+
+        def click(control):
+            real_click(control)
+            if control == OK_BUTTON:
+                candata.text["lines"] = "1"  # Candata dropped a row on import
+
+        actions.click = click
         with self.assertRaises(ImporterError) as ctx:
-            import_lines(guard(), dialog.actions(), self.xlsx, 2)
-        self.assertIn("imported 3", str(ctx.exception))
+            self.run_import(candata, actions=actions)
+        self.assertIn("imported 1", str(ctx.exception))
         self.assertIn("expected 2", str(ctx.exception))
 
-    def test_import_never_finishing_times_out(self):
-        dialog = FakeDialog(row_count=None)  # never becomes ready
+    def test_lines_count_never_changing_times_out(self):
+        candata = FakeCandata()
+        actions = candata.actions()
+        real_click = actions.click
+
+        def click(control):
+            real_click(control)
+            if control == OK_BUTTON:
+                candata.text["lines"] = "0"
+
+        actions.click = click
         with self.assertRaises(StopRun):
-            import_lines(guard(), dialog.actions(), self.xlsx, 2, import_wait_seconds=0.05)
+            self.run_import(candata, actions=actions, import_wait_seconds=0.05)
 
-    def test_esc_during_the_import_wait_stops(self):
-        dialog = FakeDialog(row_count=None)
-        g = guard()
-        calls = []
+    def test_total_amount_mismatch_stops(self):
+        candata = FakeCandata(total="2.50")
+        with self.assertRaisesRegex(ImporterError, "Total Amount is 2.50, expected 3.00"):
+            self.run_import(candata, expected_total=3.0)
 
-        def read_row_count():
-            calls.append(1)
-            if len(calls) == 2:
-                g.stop("'esc' was pressed")
+    def test_total_amount_with_a_thousands_separator_is_read(self):
+        candata = FakeCandata(total="1,234.56")
+        self.assertEqual(self.run_import(candata, expected_total=1234.56), 2)
 
-        actions = dialog.actions()
-        actions.read_row_count = read_row_count
-        with self.assertRaises(StopRun):
-            import_lines(g, actions, self.xlsx, 2, import_wait_seconds=5)
-        self.assertLess(len(calls), 10)
+    def test_total_is_not_checked_when_not_given(self):
+        candata = FakeCandata(total="not a number")
+        self.assertEqual(self.run_import(candata), 2)
 
     def test_special_characters_in_the_path_are_escaped_when_typed(self):
         tricky_dir = Path(self.tmp.name) / "Invoices (2026)"
         tricky_dir.mkdir()
-        xlsx = tricky_dir / "invoice_lines.xlsx"
-        xlsx.write_bytes(b"fake xlsx")
-        dialog = FakeDialog(row_count=1)
-        import_lines(guard(), dialog.actions(), xlsx, 1)
-        self.assertTrue(any("{" in chunk for chunk in dialog.typed_chunks))
-        self.assertEqual(dialog.path, str(xlsx.resolve()))
+        self.xlsx = tricky_dir / "invoice_lines.xlsx"
+        self.xlsx.write_bytes(b"fake xlsx")
+        candata = FakeCandata()
+        self.run_import(candata)
+        self.assertTrue(any("{" in chunk for chunk in candata.typed[FILE_DIALOG_PATH]))
+        self.assertEqual(candata.text["file_name"], str(self.xlsx.resolve()))
 
-    def test_typing_happens_in_chunks_with_a_stop_check_between(self):
-        dialog = FakeDialog(row_count=1)
-        import_lines(guard(), dialog.actions(), self.xlsx, 1, chunk_size=4)
-        self.assertGreater(len(dialog.typed_chunks), 1)
+    def test_typing_happens_in_chunks(self):
+        candata = FakeCandata()
+        self.run_import(candata, chunk_size=4)
+        self.assertGreater(len(candata.typed[FILE_DIALOG_PATH]), 1)
 
-    def test_zero_expected_rows_is_still_checked_exactly(self):
-        # Not a real case (an invoice always has at least one line), but the
-        # comparison must not special-case 0 either way.
-        dialog = FakeDialog(row_count=1)
-        with self.assertRaises(ImporterError):
-            import_lines(guard(), dialog.actions(), self.xlsx, 0)
+    def test_esc_while_waiting_for_the_result_stops(self):
+        candata = FakeCandata()
+        g = guard()
+        actions = candata.actions()
+        real_read = actions.read_text
+        reads = []
 
-    def test_an_actual_zero_row_count_is_reported_promptly_not_timed_out(self):
-        # A genuine "Candata imported 0 rows" must reach the comparison as soon
-        # as it is read, not be mistaken for "not ready yet" and wait out the
-        # whole timeout before stopping some other way.
-        dialog = FakeDialog(row_count=0)
-        with self.assertRaises(ImporterError) as ctx:
-            import_lines(guard(), dialog.actions(), self.xlsx, 2, import_wait_seconds=5)
-        self.assertIn("imported 0", str(ctx.exception))
+        def read_text(control):
+            if control == "lines" and OK_BUTTON in candata.clicks:
+                reads.append(1)
+                g.stop("'esc' was pressed")
+                return "0"
+            return real_read(control)
+
+        actions.read_text = read_text
+        with self.assertRaises(StopRun):
+            self.run_import(candata, g=g, actions=actions, import_wait_seconds=5)
+        self.assertEqual(len(reads), 1)
+
+    def test_stop_set_exactly_as_the_count_becomes_ready_still_wins(self):
+        candata = FakeCandata()
+        g = guard()
+        actions = candata.actions()
+        real_read = actions.read_text
+
+        def read_text(control):
+            value = real_read(control)
+            if control == "lines" and OK_BUTTON in candata.clicks:
+                g.stop("'esc' was pressed")
+            return value
+
+        actions.read_text = read_text
+        with self.assertRaises(StopRun):
+            self.run_import(candata, g=g, actions=actions)
 
     def test_focus_lost_before_clicking_the_import_button_stops_before_it(self):
-        dialog = FakeDialog(row_count=1)
+        candata = FakeCandata()
         current_pid = [1234]
         g = SafetyGuard(1234, get_foreground_pid=lambda: current_pid[0])
-        real_is_file = Path.is_file
+        actions = candata.actions()
+        real_is_enabled = actions.is_enabled
 
-        def is_file_then_lose_focus(path_self):
-            # xlsx.is_file() is the last thing checked before the first click.
-            result = real_is_file(path_self)
+        def is_enabled_then_lose_focus(control):
             current_pid[0] = 9999
-            return result
+            return real_is_enabled(control)
 
-        with mock.patch.object(Path, "is_file", is_file_then_lose_focus):
-            with self.assertRaises(StopRun):
-                import_lines(g, dialog.actions(), self.xlsx, 1)
-        self.assertFalse(dialog.import_clicked)
+        actions.is_enabled = is_enabled_then_lose_focus
+        with self.assertRaises(StopRun):
+            self.run_import(candata, g=g, actions=actions)
+        self.assertEqual(candata.clicks, [])
 
-    def test_focus_lost_before_clicking_the_path_box_stops_before_it(self):
-        dialog = FakeDialog(row_count=1)
+    def test_focus_lost_while_reading_a_value_back_stops_before_the_next_click(self):
+        candata = FakeCandata()
+        current_pid = [1234]
+        g = SafetyGuard(1234, get_foreground_pid=lambda: current_pid[0])
+        actions = candata.actions()
+        real_read = actions.read_text
+
+        def read_then_lose_focus(control):
+            value = real_read(control)
+            if control == FILE_DIALOG_PATH:
+                current_pid[0] = 9999
+            return value
+
+        actions.read_text = read_then_lose_focus
+        with self.assertRaises(StopRun):
+            self.run_import(candata, g=g, actions=actions)
+        self.assertNotIn("file_dialog_open", candata.clicks)
+
+    def test_focus_lost_before_typing_stops_before_the_first_key(self):
+        candata = FakeCandata()
         current_pid = [1234]
         g = SafetyGuard(1234, get_foreground_pid=lambda: current_pid[0])
 
@@ -193,42 +323,11 @@ class ImportLinesTests(unittest.TestCase):
 
         with mock.patch("src.rpa.importer.escape_for_type_keys", side_effect=lose_focus_and_escape):
             with self.assertRaises(StopRun):
-                import_lines(g, dialog.actions(), self.xlsx, 1)
-        self.assertFalse(dialog.path_box_clicked)
+                self.run_import(candata, g=g)
+        self.assertEqual(candata.typed, {})
 
-    def test_focus_lost_while_reading_the_path_back_stops_before_open_is_clicked(self):
-        dialog = FakeDialog(row_count=1)
-        current_pid = [1234]
-        g = SafetyGuard(1234, get_foreground_pid=lambda: current_pid[0])
-        actions = dialog.actions()
-        real_read_path = actions.read_path
-
-        def read_path_then_lose_focus():
-            value = real_read_path()
-            current_pid[0] = 9999  # some other window took focus during the read
-            return value
-
-        actions.read_path = read_path_then_lose_focus
-        with self.assertRaises(StopRun):
-            import_lines(g, actions, self.xlsx, 1)
-        self.assertFalse(dialog.open_clicked)
-
-    def test_stop_set_exactly_as_the_row_count_becomes_ready_still_wins(self):
-        dialog = FakeDialog(row_count=None)
-        g = guard()
-
-        def read_row_count():
-            dialog.row_count = 2
-            g.stop("'esc' was pressed")
-            return dialog.row_count
-
-        actions = dialog.actions()
-        actions.read_row_count = read_row_count
-        with self.assertRaises(StopRun):
-            import_lines(g, actions, self.xlsx, 2, import_wait_seconds=5)
-
-    def test_focus_is_checked_before_every_click_and_poll(self):
-        dialog = FakeDialog(row_count=1)
+    def test_focus_and_popups_are_checked_throughout(self):
+        candata = FakeCandata()
         g = guard()
         checks = []
         real_check_focus = g.check_focus
@@ -238,24 +337,20 @@ class ImportLinesTests(unittest.TestCase):
             real_check_focus()
 
         g.check_focus = counting_check_focus
-        import_lines(g, dialog.actions(), self.xlsx, 1)
-        self.assertGreater(len(checks), 5)
-
-    def test_check_popups_is_called_throughout(self):
-        dialog = FakeDialog(row_count=1)
-        calls = []
-        import_lines(guard(), dialog.actions(), self.xlsx, 1, check_popups=lambda: calls.append(1))
-        self.assertGreater(len(calls), 5)
+        popups = []
+        self.run_import(candata, g=g, check_popups=lambda: popups.append(1))
+        self.assertGreater(len(checks), 20)
+        self.assertEqual(len(checks), len(popups))
 
     def test_check_popups_raising_stops_the_run(self):
-        dialog = FakeDialog(row_count=1)
+        candata = FakeCandata()
 
         def boom():
             raise RuntimeError("unexpected window")
 
         with self.assertRaises(RuntimeError):
-            import_lines(guard(), dialog.actions(), self.xlsx, 1, check_popups=boom)
-        self.assertFalse(dialog.import_clicked)
+            self.run_import(candata, check_popups=boom)
+        self.assertEqual(candata.clicks, [])
 
 
 if __name__ == "__main__":

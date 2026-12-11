@@ -1,59 +1,31 @@
 """Dry run src.rpa.importer against Candata (issue #22): import one shipment's
-invoice_lines.xlsx and verify the imported row count against shipment.json.
+invoice_lines.xlsx into an empty CCI and verify it against shipment.json.
 
-Needs config/import_controls.toml, which this repo does not ship yet -- create
-it after step 2 of issue #22 (scan the import button, the file dialog and
-where Candata shows the imported row count with
-`python tools/scan_candata_controls.py --screen invoice` and `--screen
-import_dialog`), in the same `[meta]`/field-locator shape as
-config/header_fields.toml (`src/rpa/locate.py` reads both the same way):
+Reads config/import_controls.toml (where each control is) and config/settings.toml
+`[import]` (Skip Rows Top and the three defaults to type). The importer and its file
+dialog are owned by Candata's main window, so UIA does not list them as top-level
+windows: they are found by title among Candata's own top-level win32 windows.
 
-    [meta]
-    schema_version = 1
-    status = "draft"
-    backend = "uia"
-    dialog_title = "Open"          # the file dialog's exact window title
-
-    [import_button]
-    screen = "invoice"
-    locator = { title = "...", control_type = "Button" }
-
-    [path_box]
-    screen = "import_dialog"
-    locator = { title = "...", control_type = "Edit" }
-
-    [open_button]
-    screen = "import_dialog"
-    locator = { title = "...", control_type = "Button" }
-
-    [row_count]
-    screen = "invoice"
-    locator = { title = "...", control_type = "..." }
-
-Add the dialog's title (config/import_controls.toml's `dialog_title`, and any
-import-result dialog) to `[rpa] expected_windows` in config/settings.toml too.
-
-This script looks up the file dialog scoped to Candata's own process ID
-(`process=target.pid`), assuming the dialog runs in-process (true for a
-standard native "File Open" dialog, e.g. via IFileDialog). Confirm this on
-the real machine during step 2: if the dialog never seems to appear even
-though it visibly is, it may run in a separate process, and the `process=`
-filter in `_pywinauto_actions` needs removing or adjusting.
-
-A window that appears mid-import and is neither one Candata already had open
-nor in that list (any other Candata dialog, an error popup, ...) is treated
-as unexpected: a screenshot goes to output/<shipment>/screenshots/ and the run
-stops, rather than reporting PASS or FAIL for whatever the row count happened
-to read.
+A window that appears mid-import and is neither one Candata already had open, nor
+one of the two import dialogs, nor in `[rpa] expected_windows`, is treated as
+unexpected: a screenshot goes to output/<shipment>/screenshots/ and the run stops,
+rather than reporting PASS or FAIL for whatever happened to be on screen.
 
 Usage
 -----
-1. Run `python main.py extract <shipment>` first, so
-   output/<shipment>/invoice_lines.xlsx and shipment.json both exist.
-2. Open Candata on a NEW entry's invoice screen. Never save it.
+Check the config first (read-only, never clicks or types):
+    python tools/demo_import.py --check-only
+  with Candata on a CCI's Details tab; open the importer (and its Browse... dialog)
+  by hand first to check their controls too, then Cancel them.
+
+Dry run:
+1. `python main.py extract <shipment>`, so output/<shipment>/invoice_lines.xlsx and
+   shipment.json both exist.
+2. Open Candata on a NEW entry's CCI -> Details tab, with an empty CCI (Import must
+   be enabled). Never save the entry.
 3. Run:
        python tools/demo_import.py --output-dir output/<shipment>
-4. Check Candata's imported rows, then close the entry WITHOUT SAVING.
+4. Check the imported rows, then close the entry WITHOUT SAVING.
 
 Reports PASS/FAIL, counts only (no shipment values), to copy into issue #22.
 """
@@ -67,93 +39,144 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from src.rpa.importer import ImportActions, ImporterError, import_lines
-from src.rpa.locate import ConfigError, PywinautoView, load_config, resolve_control
+from src.rpa.importer import (
+    FILE_DIALOG,
+    IMPORTER,
+    ImportActions,
+    ImporterError,
+    ImportSettings,
+    import_lines,
+)
+from src.rpa.locate import (
+    ConfigError,
+    PywinautoView,
+    check_screen,
+    load_config,
+    resolve_control,
+    walk,
+)
 from src.rpa.safety import SafetyGuard, StopRun, WindowId
 from tools.dry_run_common import find_target, print_results, read_toml, wait_for_focus
 from tools.scan_candata_controls import enumerate_windows
 
-# Duplicated from src.excel_writer.FILE_NAME rather than imported: excel_writer imports
-# openpyxl, which the Candata (fill-only) machine's requirements-fill.txt does not
-# install, and this script must still run there.
+# Duplicated from src.excel_writer.FILE_NAME rather than imported: excel_writer needs
+# requirements-extract.txt, which the Candata (fill-only) machine does not install.
 FILE_NAME = "invoice_lines.xlsx"
 DEFAULT_CONFIG = Path("config/import_controls.toml")
 DEFAULT_SETTINGS = Path("config/settings.toml")
+DEFAULT_FIELDS = ("default_vfd", "default_tariff_treatment", "default_country_of_origin")
 
 
-def _pywinauto_actions(
-    config: dict, main_root: PywinautoView, dialog_backend: str, dialog_title: str, target_pid: int
-):
-    import pywinauto
+class CandataUI:
+    """Candata's main window and its two import dialogs, with each control resolved
+    through config/import_controls.toml and cached per window handle (a dialog that
+    is closed and reopened gets a new handle, so nothing stale is reused)."""
 
-    dialog_spec = pywinauto.Desktop(backend=dialog_backend).window(
-        title=dialog_title, process=target_pid
-    )
-    state: dict[str, object] = {"root": None}
+    def __init__(self, pywinauto, config: dict, main_root: PywinautoView, pid: int, backend: str):
+        self._desktop = pywinauto.Desktop(backend=backend)
+        self._config = config
+        self._main = main_root
+        self._pid = pid
+        meta = config["meta"]
+        self.titles = {IMPORTER: meta["importer_title"], FILE_DIALOG: meta["file_dialog_title"]}
+        self._roots: dict[int, PywinautoView] = {}
+        self._controls: dict[tuple[str, int], PywinautoView] = {}
 
-    def dialog_is_open() -> bool:
+    def hwnd(self, window: str) -> int | None:
+        title = self.titles[window]
+        found = [
+            c.hwnd
+            for c in enumerate_windows()
+            if c.pid == self._pid and c.title == title and not c.minimized
+        ]
+        if len(found) > 1:
+            raise ImporterError(f"Candata has {len(found)} windows titled {title!r} at once")
+        return found[0] if found else None
+
+    def root(self, screen: str) -> tuple[PywinautoView, int]:
+        if screen == "main":
+            return self._main, 0
+        hwnd = self.hwnd(screen)
+        if hwnd is None:
+            raise ImporterError(f"{self.titles[screen]!r} is not open")
+        if hwnd not in self._roots:
+            self._roots[hwnd] = PywinautoView(self._desktop.window(handle=hwnd).wrapper_object())
+        return self._roots[hwnd], hwnd
+
+    def control(self, name: str, *, fresh: bool = False):
+        root, hwnd = self.root(self._config[name]["screen"])
+        key = (name, hwnd)
+        if fresh or key not in self._controls:
+            self._controls[key] = resolve_control(root, name, self._config[name])
+        return self._controls[key]._ctrl
+
+    def read(self, name: str, fn):
+        # Reads only: a control Candata rebuilt since it was cached is re-resolved
+        # once. Clicks and keys are never retried.
         try:
-            exists = dialog_spec.exists()
-        except pywinauto.ElementAmbiguousError as exc:
-            # Candata itself somehow has two windows with this title at once; a
-            # person needs to look, same as any other unexpected UI state.
-            raise ImporterError(f"more than one window titled {dialog_title!r}: {exc}") from exc
-        state["root"] = PywinautoView(dialog_spec.wrapper_object()) if exists else None
-        return exists
-
-    def _dialog_control(name: str):
-        root = state["root"]
-        if root is None:
-            raise ImporterError("the file dialog is not open")
-        return resolve_control(root, name, config[name])
-
-    def click_import_button():
-        resolve_control(main_root, "import_button", config["import_button"])._ctrl.click_input()
-
-    def click_path_box():
-        _dialog_control("path_box")._ctrl.click_input()
-
-    def select_all_path():
-        _dialog_control("path_box")._ctrl.type_keys("^a")
-
-    def type_keys(chunk: str):
-        _dialog_control("path_box")._ctrl.type_keys(chunk, with_spaces=True)
-
-    def read_path() -> str:
-        try:
-            return str(_dialog_control("path_box")._ctrl.get_value())
+            return fn(self.control(name))
+        except ImporterError:
+            raise
         except Exception:
-            return _dialog_control("path_box")._ctrl.window_text()
+            try:
+                return fn(self.control(name, fresh=True))
+            except ImporterError:
+                raise
+            except Exception as exc:
+                raise ImporterError(f"cannot read {name}: {exc}") from exc
 
-    def click_open():
-        _dialog_control("open_button")._ctrl.click_input()
 
-    def read_row_count():
-        try:
-            text = resolve_control(main_root, "row_count", config["row_count"])._ctrl.window_text()
-        except Exception:
-            return None
-        text = text.strip()
-        return int(text) if text.isdigit() else None
+def _text(ctrl) -> str:
+    if ctrl.element_info.control_type == "Edit":
+        return str(ctrl.get_value())
+    return ctrl.element_info.name or ""
+
+
+def _actions(ui: CandataUI) -> ImportActions:
+    def column_mapping() -> list[str]:
+        root, _ = ui.root(IMPORTER)
+        names = [v.name for v in walk(root) if v.control_type == "HeaderItem"]
+        return names[1:] if names and names[0] == "" else names  # drop the row-number column
+
+    def preview_rows() -> int:
+        root, _ = ui.root(IMPORTER)
+        return sum(1 for v in walk(root) if v.control_type == "ListItem")
 
     return ImportActions(
-        click_import_button=click_import_button,
-        dialog_is_open=dialog_is_open,
-        click_path_box=click_path_box,
-        select_all_path=select_all_path,
-        type_keys=type_keys,
-        read_path=read_path,
-        click_open=click_open,
-        read_row_count=read_row_count,
+        window_open=lambda window: ui.hwnd(window) is not None,
+        is_enabled=lambda name: ui.read(name, lambda c: c.is_enabled()),
+        click=lambda name: ui.control(name).click_input(),
+        select_all=lambda name: ui.control(name).type_keys("^a"),
+        type_keys=lambda name, chunk: ui.control(name).type_keys(chunk, with_spaces=True),
+        read_text=lambda name: ui.read(name, _text),
+        column_mapping=column_mapping,
+        preview_rows=preview_rows,
     )
+
+
+def _check_only(ui: CandataUI, config: dict) -> int:
+    results = []
+    for screen in ("main", IMPORTER, FILE_DIALOG):
+        if screen != "main" and ui.hwnd(screen) is None:
+            print(f"{ui.titles[screen]!r} is not open: its controls were not checked")
+            continue
+        root, _ = ui.root(screen)
+        for r in check_screen(root, config, screen):
+            results.append((r.field, f"{r.status} ({r.detail})"))
+    for field, status in results:
+        print(f"  {field:28} {status}")
+    return 0 if all(s.startswith("found") for _, s in results) else 1
 
 
 def parse_args(argv=None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
+    p.add_argument("--output-dir", type=Path, help="output/<shipment> from `main.py extract`")
     p.add_argument(
-        "--output-dir", type=Path, required=True, help="output/<shipment> from `main.py extract`"
+        "--check-only",
+        action="store_true",
+        help="only locate the controls in the windows open now; never clicks or types",
     )
     p.add_argument(
         "--config", type=Path, default=DEFAULT_CONFIG, help="path to import_controls.toml"
@@ -169,7 +192,22 @@ def parse_args(argv=None) -> argparse.Namespace:
         type=lambda s: int(s, 0),
         help="exact window handle (decimal or 0x hex)",
     )
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if not args.check_only and args.output_dir is None:
+        p.error("--output-dir is required unless --check-only")
+    return args
+
+
+def _import_settings(settings: dict, config: dict) -> ImportSettings:
+    section = settings.get("import", {})
+    missing = [key for key in ("skip_top_rows", *DEFAULT_FIELDS) if key not in section]
+    if missing:
+        raise ConfigError(f"config/settings.toml [import] is missing {', '.join(missing)}")
+    return ImportSettings(
+        skip_top_rows=int(section["skip_top_rows"]),
+        defaults=tuple((field, str(section[field])) for field in DEFAULT_FIELDS),
+        column_mapping=tuple(config["meta"]["column_mapping"]),
+    )
 
 
 def main(argv=None) -> int:
@@ -185,33 +223,32 @@ def main(argv=None) -> int:
 
     try:
         config = load_config(args.config)
-    except (OSError, tomllib.TOMLDecodeError, ConfigError) as exc:
-        print(f"Could not read {args.config}: {exc}")
-        print(__doc__)
-        return 1
-    try:
         settings = read_toml(args.settings)
-    except (OSError, tomllib.TOMLDecodeError):
-        settings = {}
-
-    xlsx = args.output_dir / FILE_NAME
-    shipment_path = args.output_dir / "shipment.json"
-    try:
-        shipment = json.loads(shipment_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        print(f"Could not read {shipment_path}: {exc}")
+        import_settings = _import_settings(settings, config)
+    except (OSError, tomllib.TOMLDecodeError, ConfigError, KeyError) as exc:
+        print(f"Could not read the config: {exc}")
         return 1
-    expected_rows = len(shipment.get("lines", []))
 
     target, code = find_target(args)
     if target is None:
         return code
+    backend = config["meta"].get("backend", "uia")
+    main_root = PywinautoView(
+        pywinauto.Desktop(backend=backend).window(handle=target.hwnd).wrapper_object()
+    )
+    ui = CandataUI(pywinauto, config, main_root, target.pid, backend)
+    if args.check_only:
+        return _check_only(ui, config)
 
-    backend = config.get("meta", {}).get("backend", "uia")
-    dialog_title = config.get("meta", {}).get("dialog_title")
-    if not dialog_title:
-        print(f"{args.config}: [meta] dialog_title is not set")
+    xlsx = args.output_dir / FILE_NAME
+    shipment_path = args.output_dir / "shipment.json"
+    try:
+        lines = json.loads(shipment_path.read_text(encoding="utf-8")).get("lines", [])
+    except (OSError, ValueError) as exc:
+        print(f"Could not read {shipment_path}: {exc}")
         return 1
+    expected_total = round(sum(float(line["amount"]) for line in lines), 2)
+
     control_wait = settings.get("timeouts", {}).get("control_wait_seconds", 10)
     import_wait = settings.get("timeouts", {}).get("import_wait_seconds", 60)
     screenshots = args.output_dir / "screenshots"
@@ -232,27 +269,17 @@ def main(argv=None) -> int:
     guard = SafetyGuard(target.pid)
     try:
         with guard:
-            spec = pywinauto.Desktop(backend=backend).window(handle=target.hwnd)
-            spec.wait("exists ready", timeout=control_wait)
-            wrapper = spec.wrapper_object()
             wait_for_focus(guard, target.pid)
             guard.check_focus()
-            main_root = PywinautoView(wrapper)
 
-            # Allowed windows: whatever Candata already has open, matched by hwnd (a
-            # baseline snapshot, taken right before the first click, same as
-            # tools/check_candata_fields.py -- this does not depend on knowing
-            # Candata's exact window titles ahead of time, and a *different* window
-            # later reusing one of these titles is not mistaken for one of them,
-            # issue #73), plus config/settings.toml's own list and the file dialog's
-            # own title, allowed by title but only while exactly one window currently
-            # has it: two windows sharing one of those exact titles at once is itself
-            # suspicious (an impostor, or Candata somehow opening it twice) and is not
-            # silently let through just because the title is normally fine.
+            # Allowed windows: whatever Candata already has open, matched by hwnd
+            # (issue #73), plus [rpa] expected_windows and the two import dialogs,
+            # allowed by title only while exactly one window has it -- two at once is
+            # itself suspicious and not let through because the title is normally fine.
             baseline_hwnds = {w.hwnd for w in list_windows()}
-            always_allowed_titles = set(settings.get("rpa", {}).get("expected_windows", [])) | {
-                dialog_title
-            }
+            allowed_titles = set(settings.get("rpa", {}).get("expected_windows", [])) | set(
+                ui.titles.values()
+            )
 
             def check_popups() -> None:
                 current = list_windows()
@@ -261,7 +288,7 @@ def main(argv=None) -> int:
                 def is_expected(window: WindowId) -> bool:
                     if window.hwnd in baseline_hwnds:
                         return True
-                    return window.title in always_allowed_titles and title_counts[window.title] == 1
+                    return window.title in allowed_titles and title_counts[window.title] == 1
 
                 screenshots.mkdir(parents=True, exist_ok=True)
                 guard.check_for_unknown_windows(
@@ -271,20 +298,23 @@ def main(argv=None) -> int:
                     screenshot_path=str(screenshots / "demo_import_popup.png"),
                 )
 
-            actions = _pywinauto_actions(config, main_root, backend, dialog_title, target.pid)
             try:
                 imported = import_lines(
                     guard,
-                    actions,
+                    _actions(ui),
                     xlsx,
-                    expected_rows,
+                    len(lines),
+                    import_settings,
+                    expected_total=expected_total,
                     dialog_wait_seconds=control_wait,
                     import_wait_seconds=import_wait,
                     check_popups=check_popups,
                 )
-                results.append(("invoice_lines.xlsx", f"PASS: imported {imported} row(s)"))
+                results.append(
+                    (FILE_NAME, f"PASS: imported {imported} row(s), Lines and Total Amount match")
+                )
             except ImporterError as exc:
-                results.append(("invoice_lines.xlsx", f"FAIL: {exc}"))
+                results.append((FILE_NAME, f"FAIL: {exc}"))
     except StopRun as exc:
         print(f"Stopped: {exc}")
         return 4

@@ -1,23 +1,30 @@
-"""Import the invoice lines xlsx into a Candata entry, with a row-count check
-(issue #22).
+"""Import the invoice lines xlsx into an empty Candata CCI, checked before and after
+(issue #22). The steps follow Candata's real Details Importer:
 
-    click the import button -> file dialog -> type the xlsx's absolute path, read it
-    back -> press Open -> wait for the dialog to close -> wait for the import to
-    finish -> compare the imported row count with shipment.json's line count
+    the CCI's Lines count must read, and Import must be enabled (Candata greys it out
+    once a CCI has lines) -> Import opens "Details Importer" -> Browse... opens the
+    Windows "Select input file" dialog -> type the xlsx's absolute path, read it back,
+    Open -> the importer's File Name must show that same path -> type Skip Rows Top
+    and the default VFD / tariff treatment / country of origin, reading each back ->
+    the five column mappings must already be right (Candata only sometimes remembers
+    them; this never sets them) -> the preview must show exactly the expected rows ->
+    OK -> the CCI's Lines count must change to the expected count, and its Total
+    Amount (if given) must match.
 
-Every click, key and wait goes through `SafetyGuard` (src/rpa/safety.py, issue
-#21): nothing here calls `time.sleep`, a real click or `type_keys` directly.
-`ImportActions` is injected, like `FieldActions` in text_fields.py, so this
-module is testable with a fake import dialog -- no pywinauto, no Candata.
+Every click, key and wait goes through `SafetyGuard` (src/rpa/safety.py, issue #21):
+nothing here calls `time.sleep`, a real click or `type_keys` directly. `ImportActions`
+is injected, like `FieldActions` in text_fields.py, so this module is testable with a
+fake Candata -- no pywinauto, no Candata.
 
 The issue's own wording says "raise an ImportError"; that name is Python's own
-built-in exception, so this module raises `ImporterError` instead, the same
-pattern as `FillError` (text_fields.py) and `FieldCheckError` (locate.py).
+built-in exception, so this module raises `ImporterError` instead, the same pattern
+as `FillError` (text_fields.py) and `FieldCheckError` (locate.py).
 
-A row-count mismatch, a read-back mismatch, a dialog that never appears or
-never closes, or an import that never finishes are all a stop for a person to
-look at by hand -- never a retry, and never "fix" the mismatch by deleting or
-re-importing rows.
+Anything unexpected -- a greyed-out Import button, a read-back mismatch, wrong column
+mappings, a preview or result count that does not match, a dialog that never appears
+or never closes -- is a stop for a person to look at by hand: never a retry, and
+never "fix" a mismatch by deleting or re-importing rows. Every stop before OK leaves
+nothing imported.
 """
 
 from collections.abc import Callable
@@ -26,6 +33,21 @@ from pathlib import Path
 
 from src.rpa.keystrokes import chunk_keys, escape_for_type_keys
 from src.rpa.safety import SafetyGuard
+
+# Windows `ImportActions.window_open` is asked about.
+IMPORTER = "importer"
+FILE_DIALOG = "file_dialog"
+
+# Controls, by their name in config/import_controls.toml.
+IMPORT_BUTTON = "import_button"
+LINES = "lines"
+TOTAL_AMOUNT = "total_amount"
+BROWSE_BUTTON = "browse_button"
+FILE_NAME = "file_name"
+SKIP_TOP_ROWS = "skip_top_rows"
+OK_BUTTON = "ok_button"
+FILE_DIALOG_PATH = "file_dialog_path"
+FILE_DIALOG_OPEN = "file_dialog_open"
 
 
 class ImporterError(RuntimeError):
@@ -36,29 +58,45 @@ class ImporterError(RuntimeError):
 @dataclass
 class ImportActions:
     """The real UI actions this module performs, injected so the logic below is
-    testable without pywinauto. Unlike `FieldActions` in text_fields.py, each of
-    these targets one fixed Candata (or file dialog) control -- there is no
-    field name to resolve, since the import button, the file dialog's own
-    controls and the result display are each a single, specific control.
+    testable without pywinauto. Each takes a control name (the constants above,
+    keys of config/import_controls.toml) or a window name (`IMPORTER`/`FILE_DIALOG`).
 
-    `click_import_button`/`click_path_box`/`select_all_path`/`type_keys`/
-    `click_open` return nothing. `dialog_is_open` is read on every poll while
-    waiting for the file dialog to appear, and again (negated) while waiting
-    for it to close. `read_path` reads the file dialog's file name box.
-    `read_row_count` returns `None` while the import has not finished yet (the
-    result is not shown, or is still updating), and the row count once it is
-    done -- like `FieldActions.read_value`, read as "" meaning "not ready yet"
-    in text_fields.py.
+    `window_open` is polled while waiting for a dialog to appear or close.
+    `read_text` reads an Edit's value or a Text's caption. `column_mapping` returns
+    the importer preview's column headings, left to right, without the row-number
+    column; `preview_rows` returns how many rows the preview shows.
     """
 
-    click_import_button: Callable[[], None]
-    dialog_is_open: Callable[[], bool]
-    click_path_box: Callable[[], None]
-    select_all_path: Callable[[], None]
-    type_keys: Callable[[str], None]
-    read_path: Callable[[], str]
-    click_open: Callable[[], None]
-    read_row_count: Callable[[], int | None]
+    window_open: Callable[[str], bool]
+    is_enabled: Callable[[str], bool]
+    click: Callable[[str], None]
+    select_all: Callable[[str], None]
+    type_keys: Callable[[str, str], None]
+    read_text: Callable[[str], str]
+    column_mapping: Callable[[], list[str]]
+    preview_rows: Callable[[], int]
+
+
+@dataclass(frozen=True)
+class ImportSettings:
+    """What to type into the importer, and the column mapping it must already show.
+
+    `defaults` are (control name, value) pairs, typed in order -- e.g. the default
+    VFD, tariff treatment and country of origin (config/settings.toml `[import]`).
+    `column_mapping` lists Candata's option for each xlsx column, in
+    config/excel_template.toml's column order.
+    """
+
+    skip_top_rows: int
+    defaults: tuple[tuple[str, str], ...]
+    column_mapping: tuple[str, ...]
+
+
+def _count(text: str, what: str) -> int:
+    text = text.strip()
+    if not text.isdigit():
+        raise ImporterError(f"cannot read the CCI's {what} (it shows {text!r})")
+    return int(text)
 
 
 def import_lines(
@@ -66,26 +104,23 @@ def import_lines(
     actions: ImportActions,
     xlsx: Path,
     expected_rows: int,
+    settings: ImportSettings,
     *,
+    expected_total: float | None = None,
     chunk_size: int = 8,
     dialog_wait_seconds: float = 10,
     import_wait_seconds: float = 60,
     check_popups: Callable[[], None] = lambda: None,
 ) -> int:
-    """Import `xlsx` into Candata and verify the row count against
-    `expected_rows` (the number of `lines` in shipment.json).
+    """Import `xlsx` into the CCI on screen and verify it against `expected_rows`
+    (the number of `lines` in shipment.json) and, if given, `expected_total` (the
+    sum of their amounts).
 
-    Returns the imported row count on success. Raises `ImporterError` if
-    `xlsx` does not exist, the file dialog never appears or never closes, the
-    path read back does not match what was typed, the import does not finish
-    within `import_wait_seconds`, or the imported row count does not match
-    `expected_rows`. Raises `StopRun` (via `guard`) if Esc is pressed, focus is
-    lost, or `check_popups` (if given -- a no-op by default, since this module
-    has no pywinauto of its own to enumerate windows with) raises one itself,
-    for an unexpected window appearing mid-import. All of these are checked
-    before every click and on every poll of a wait, not just once at the
-    start: the file dialog and import waits can run up to a minute, long
-    enough for focus to move or a popup to appear partway through.
+    Returns the imported row count. Raises `ImporterError` for any check that
+    fails (see the module docstring), and `StopRun` (via `guard`) if Esc is pressed,
+    focus is lost, a wait times out, or `check_popups` raises one for an unexpected
+    window. All of these are checked before and after every action and on every
+    poll of a wait, not just once at the start.
     """
 
     def tick() -> None:
@@ -93,62 +128,109 @@ def import_lines(
         guard.check_focus()
         check_popups()
 
-    # `tick()` runs immediately before *and* after every action and read below,
-    # not just between two adjacent ones: a stale state is never acted on, and
-    # the result of acting is never trusted without a fresh check either.
+    def wait_for(predicate: Callable[[], object], what: str, timeout: float) -> object:
+        return guard.wait_until(lambda: (tick(), predicate())[-1], timeout=timeout, what=what)
+
+    def act(action: Callable[[], object]) -> object:
+        # A stale state is never acted on, and the result of acting is never
+        # trusted without a fresh check either.
+        tick()
+        result = action()
+        tick()
+        return result
+
+    def type_into(control: str, value: str) -> None:
+        act(lambda: actions.click(control))
+        act(lambda: actions.select_all(control))
+        for chunk in chunk_keys(escape_for_type_keys(value), chunk_size):
+            act(lambda chunk=chunk: actions.type_keys(control, chunk))
+        shown = act(lambda: actions.read_text(control))
+        if shown != value:
+            raise ImporterError(f"{control} shows {shown!r} after typing {value!r}")
+
     tick()
     if not xlsx.is_file():
         raise ImporterError(f"{xlsx} does not exist")
     path = str(xlsx.resolve())
 
-    tick()
-    actions.click_import_button()
-    tick()
-    guard.wait_until(
-        lambda: (tick(), actions.dialog_is_open())[-1],
-        timeout=dialog_wait_seconds,
-        what="import file dialog",
+    lines_before = _count(act(lambda: actions.read_text(LINES)), "Lines count")
+    if not act(lambda: actions.is_enabled(IMPORT_BUTTON)):
+        raise ImporterError(
+            "Import is greyed out: this CCI already has lines. Choose an empty CCI; "
+            "never delete rows to make room"
+        )
+    act(lambda: actions.click(IMPORT_BUTTON))
+    wait_for(lambda: actions.window_open(IMPORTER), "Details Importer", dialog_wait_seconds)
+
+    act(lambda: actions.click(BROWSE_BUTTON))
+    wait_for(lambda: actions.window_open(FILE_DIALOG), "file dialog", dialog_wait_seconds)
+    type_into(FILE_DIALOG_PATH, path)
+    act(lambda: actions.click(FILE_DIALOG_OPEN))
+    wait_for(
+        lambda: not actions.window_open(FILE_DIALOG), "file dialog to close", dialog_wait_seconds
+    )
+    wait_for(
+        lambda: actions.read_text(FILE_NAME) == path,
+        f"Details Importer to show {path}",
+        dialog_wait_seconds,
     )
 
-    escaped = escape_for_type_keys(path)
-    tick()
-    actions.click_path_box()
-    tick()
-    actions.select_all_path()
-    tick()
-    for chunk in chunk_keys(escaped, chunk_size):
-        actions.type_keys(chunk)
-        tick()
+    type_into(SKIP_TOP_ROWS, str(settings.skip_top_rows))
+    for control, value in settings.defaults:
+        type_into(control, value)
 
-    read_back = actions.read_path()
-    tick()
-    if read_back != path:
-        raise ImporterError(f"file dialog shows {read_back!r} after typing {path!r}")
+    mapping = act(actions.column_mapping)
+    if mapping != list(settings.column_mapping):
+        raise ImporterError(
+            f"the importer's columns are {mapping}, not {list(settings.column_mapping)}. "
+            "Nothing was imported: set the columns by hand and finish this import yourself, "
+            "or click Cancel and rerun"
+        )
 
-    tick()
-    actions.click_open()
-    tick()
-    guard.wait_until(
-        lambda: (tick(), not actions.dialog_is_open())[-1],
-        timeout=dialog_wait_seconds,
-        what="import file dialog to close",
+    # `wait_until` only accepts a truthy result: wrap counts in a 1-tuple so a
+    # genuine 0 is not mistaken for "not ready yet".
+    (preview,) = wait_for(
+        lambda: (n,) if (n := actions.preview_rows()) else None,
+        "the importer's preview",
+        dialog_wait_seconds,
+    )
+    if preview != expected_rows:
+        raise ImporterError(
+            f"the importer's preview shows {preview} row(s), expected {expected_rows}. "
+            "Nothing was imported: check Skip Rows and the file, then click Cancel"
+        )
+
+    act(lambda: actions.click(OK_BUTTON))
+    wait_for(
+        lambda: not actions.window_open(IMPORTER),
+        "Details Importer to close",
+        import_wait_seconds,
     )
 
-    def poll_row_count() -> tuple[int] | None:
-        tick()
-        value = actions.read_row_count()
-        # `wait_until` only accepts a truthy result, so a genuine 0 (Candata
-        # imported nothing) must not look like "not ready yet" the way `None`
-        # does: wrap it in a 1-tuple, always truthy even for (0,).
-        return None if value is None else (value,)
+    def lines_changed() -> tuple[int] | None:
+        text = actions.read_text(LINES).strip()
+        if not text.isdigit() or int(text) == lines_before:
+            return None
+        return (int(text),)
 
-    (imported,) = guard.wait_until(
-        poll_row_count, timeout=import_wait_seconds, what="import to finish"
-    )
+    (imported,) = wait_for(lines_changed, "the CCI's Lines count to change", import_wait_seconds)
     tick()  # a stop signal set exactly as the count became ready must still win
     if imported != expected_rows:
         raise ImporterError(
             f"imported {imported} row(s), expected {expected_rows}; check Candata by hand, "
             "do not delete or re-import rows"
         )
+    if expected_total is not None:
+        shown = act(lambda: actions.read_text(TOTAL_AMOUNT)).strip()
+        try:
+            total = float(shown.replace(",", ""))
+        except ValueError:
+            raise ImporterError(
+                f"cannot read the CCI's Total Amount (it shows {shown!r})"
+            ) from None
+        if abs(total - expected_total) > 0.005:
+            raise ImporterError(
+                f"Candata's Total Amount is {total:.2f}, expected {expected_total:.2f}; "
+                "check Candata by hand, do not delete or re-import rows"
+            )
     return imported

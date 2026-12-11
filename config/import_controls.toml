@@ -1,0 +1,79 @@
+# Issue #22: where each control of Candata's invoice-lines import is, for
+# tools/demo_import.py. Read by src/rpa/locate.py, the same way as
+# config/header_fields.toml.
+#
+# Found on the real machine on 2026-12-10 (control scans plus a cursor probe).
+# Locators are exact name + control type only: Candata's AutomationIds are its
+# window handles, which change every time a window opens.
+#
+# The import button sits 31 levels deep, past tools/scan_candata_controls.py's
+# default --max-depth of 25; rescan this screen with --max-depth 40.
+
+[meta]
+schema_version = 1
+status = "draft"  # "confirmed" once a tools/demo_import.py dry run passes
+backend = "uia"
+# The two dialogs are owned by Candata's main window: UIA does not list them as
+# top-level windows, so demo_import.py finds them by title among Candata's own
+# top-level win32 windows.
+importer_title = "Details Importer"
+file_dialog_title = "Select input file"
+# Candata's option for each xlsx column, in config/excel_template.toml's order.
+# Candata only sometimes remembers these; demo_import.py checks them, never sets them.
+column_mapping = ["Product Description", "Product Number", "Classification", "Quantity", "Total Value"]
+
+# -- Candata's main window: Shipment -> CCIs -> Details tab ---------------------
+
+[import_button]
+screen = "main"
+locator = { title = "Import", control_type = "Button" }
+
+# "Lines: 0" and "Total Amount: 0.00" above the CCI Details grid: a label Text,
+# then the value as the next Text.
+[lines]
+screen = "main"
+candidate = { label = "Lines: ", label_type = "Text", relation = "same_row_right_in_field_container", control_type = "Text" }
+
+[total_amount]
+screen = "main"
+candidate = { label = "Total Amount: ", label_type = "Text", relation = "same_row_right_in_field_container", control_type = "Text" }
+
+# -- Details Importer ---------------------------------------------------------
+
+[browse_button]
+screen = "importer"
+locator = { title = "Browse…", control_type = "Button" }  # a real ellipsis character
+
+[file_name]
+screen = "importer"
+locator = { title = "File Name", control_type = "Edit" }
+
+[skip_top_rows]
+screen = "importer"
+candidate = { label = "Top", label_type = "Text", relation = "edit_in_container_following_label", control_type = "Edit" }
+
+[default_vfd]
+screen = "importer"
+candidate = { label = "Default VFD", label_type = "Text", relation = "edit_in_container_following_label", control_type = "Edit" }
+
+[default_tariff_treatment]
+screen = "importer"
+candidate = { label = "Default Tariff Treatment", label_type = "Text", relation = "edit_in_container_following_label", control_type = "Edit" }
+
+[default_country_of_origin]
+screen = "importer"
+locator = { title = "Default Country Of Origin", control_type = "Edit" }
+
+[ok_button]
+screen = "importer"
+locator = { title = "OK", control_type = "Button" }
+
+# -- Select input file (the standard Windows dialog Browse... opens) ------------
+
+[file_dialog_path]
+screen = "file_dialog"
+locator = { title = "File name:", control_type = "Edit" }
+
+[file_dialog_open]
+screen = "file_dialog"
+locator = { title = "Open", control_type = "SplitButton" }  # not the two "Open" drop-down Buttons
