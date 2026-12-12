@@ -49,6 +49,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from src.rpa.importer import (
     FILE_DIALOG,
     IMPORTER,
+    PROGRESS,
     ImportActions,
     ImporterError,
     ImportSettings,
@@ -119,7 +120,11 @@ class CandataUI:
         self._main = main_root
         self._pid = pid
         meta = config["meta"]
-        self.titles = {IMPORTER: meta["importer_title"], FILE_DIALOG: meta["file_dialog_title"]}
+        self.titles = {
+            IMPORTER: meta["importer_title"],
+            FILE_DIALOG: meta["file_dialog_title"],
+            PROGRESS: meta["progress_title"],
+        }
         self._roots: dict[int, PywinautoView] = {}
         self._controls: dict[tuple[str, int], PywinautoView] = {}
 

@@ -42,7 +42,9 @@ class FakeCandata:
     Top is 1, typed text accumulates after select-all clears a box, and OK imports
     the previewed rows."""
 
-    def __init__(self, *, data_rows: int = 2, total: str = "3.00", mapping=MAPPING):
+    def __init__(
+        self, *, data_rows: int = 2, total: str = "3.00", mapping=MAPPING, progress_polls: int = 0
+    ):
         self.data_rows = data_rows
         self.total_after_import = total
         self.mapping = list(mapping)
@@ -52,14 +54,29 @@ class FakeCandata:
         self.clicks: list[str] = []
         self.typed: dict[str, list[str]] = {}
         self.override_text: dict[str, str] = {}
+        # Like the real "Progress Information" box: up for this many polls after
+        # Open and after OK, the preview empty and the importer locked meanwhile.
+        self.progress_polls = progress_polls
+        self.progress_left = 0
+        self.acted_while_busy: list[str] = []
 
     def preview(self) -> int:
-        if not self.text["file_name"]:
+        if not self.text["file_name"] or self.progress_left:
             return 0
         return self.data_rows + 1 - int(self.text["skip_top_rows"] or 0)
 
+    def window_open(self, name: str) -> bool:
+        if name == "progress":
+            if self.progress_left:
+                self.progress_left -= 1
+                return True
+            return False
+        return name in self.windows
+
     def actions(self) -> ImportActions:
         def click(control):
+            if self.progress_left:
+                self.acted_while_busy.append(control)
             self.clicks.append(control)
             if control == IMPORT_BUTTON:
                 self.windows.add("importer")
@@ -68,17 +85,23 @@ class FakeCandata:
             elif control == "file_dialog_open":
                 self.windows.discard("file_dialog")
                 self.text["file_name"] = self.text.get(FILE_DIALOG_PATH, "")
+                self.progress_left = self.progress_polls
             elif control == OK_BUTTON:
                 self.windows.discard("importer")
                 self.text["lines"] = str(self.preview())
                 self.text["total_amount"] = self.total_after_import
+                self.progress_left = self.progress_polls
             elif control == "cancel_button":
                 self.windows.discard("importer")
 
         def select_all(control):
+            if self.progress_left:
+                self.acted_while_busy.append(control)
             self.text[control] = ""
 
         def type_keys(control, chunk):
+            if self.progress_left:
+                self.acted_while_busy.append(control)
             self.typed.setdefault(control, []).append(chunk)
             self.text[control] = self.text.get(control, "") + re.sub(r"\{(.)\}", r"\1", chunk)
 
@@ -86,7 +109,7 @@ class FakeCandata:
             return self.override_text.get(control, self.text.get(control, ""))
 
         return ImportActions(
-            window_open=lambda name: name in self.windows,
+            window_open=self.window_open,
             is_enabled=lambda control: self.enabled.get(control, True),
             click=click,
             select_all=select_all,
@@ -124,6 +147,19 @@ class ImportLinesTests(unittest.TestCase):
         self.assertEqual(candata.text["default_vfd"], "13")
         self.assertEqual(candata.text["default_tariff_treatment"], "2")
         self.assertEqual(candata.text["default_country_of_origin"], "CN")
+
+    def test_nothing_is_clicked_or_typed_while_the_progress_box_is_up(self):
+        candata = FakeCandata(data_rows=2, progress_polls=3)
+        self.assertEqual(self.run_import(candata, expected_total=3.0), 2)
+        self.assertEqual(candata.acted_while_busy, [])
+        self.assertEqual(candata.text["skip_top_rows"], "1")
+
+    def test_a_progress_box_that_never_closes_times_out_before_typing(self):
+        candata = FakeCandata(progress_polls=10_000)
+        with self.assertRaises(StopRun):
+            self.run_import(candata, import_wait_seconds=0.05)
+        self.assertNotIn("skip_top_rows", candata.clicks)
+        self.assertEqual(candata.acted_while_busy, [])
 
     def test_stop_before_ok_checks_everything_then_cancels_without_importing(self):
         candata = FakeCandata(data_rows=2)

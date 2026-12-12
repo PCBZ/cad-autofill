@@ -11,6 +11,9 @@
     OK -> the CCI's Lines count must change to the expected count, and its Total
     Amount (if given) must match.
 
+Candata shows a "Progress Information" box while it reads the file into the preview
+(and while it imports); nothing is clicked or typed until that box has closed.
+
 Every click, key and wait goes through `SafetyGuard` (src/rpa/safety.py, issue #21):
 nothing here calls `time.sleep`, a real click or `type_keys` directly. `ImportActions`
 is injected, like `FieldActions` in text_fields.py, so this module is testable with a
@@ -37,6 +40,7 @@ from src.rpa.safety import SafetyGuard
 # Windows `ImportActions.window_open` is asked about.
 IMPORTER = "importer"
 FILE_DIALOG = "file_dialog"
+PROGRESS = "progress"  # Candata's "Progress Information" box
 
 # Controls, by their name in config/import_controls.toml.
 IMPORT_BUTTON = "import_button"
@@ -137,10 +141,21 @@ def import_lines(
     def wait_for(predicate: Callable[[], object], what: str, timeout: float) -> object:
         return guard.wait_until(lambda: (tick(), predicate())[-1], timeout=timeout, what=what)
 
+    def idle() -> None:
+        # While Candata's "Progress Information" box is up (reading the file into
+        # the preview, or importing), the importer is locked: a click would not
+        # land and keys would go to the progress box instead.
+        wait_for(
+            lambda: not actions.window_open(PROGRESS),
+            "Candata to finish processing",
+            import_wait_seconds,
+        )
+
     def act(action: Callable[[], object]) -> object:
         # A stale state is never acted on, and the result of acting is never
         # trusted without a fresh check either.
         tick()
+        idle()
         result = action()
         tick()
         return result
@@ -180,6 +195,13 @@ def import_lines(
         f"Details Importer to show {path}",
         dialog_wait_seconds,
     )
+    # The progress box may not be up yet the moment the path shows; a filled preview
+    # with no progress box is what "the file has been read" looks like.
+    wait_for(
+        lambda: not actions.window_open(PROGRESS) and actions.preview_rows() > 0,
+        "the importer to read the file",
+        import_wait_seconds,
+    )
 
     type_into(SKIP_TOP_ROWS, str(settings.skip_top_rows))
     for control, value in settings.defaults:
@@ -200,7 +222,11 @@ def import_lines(
     # `wait_until` only accepts a truthy result: wrap counts in a 1-tuple so a
     # genuine 0 is not mistaken for "not ready yet".
     (preview,) = wait_for(
-        lambda: (n,) if (n := actions.preview_rows()) else None,
+        lambda: (
+            None
+            if actions.window_open(PROGRESS)
+            else ((n,) if (n := actions.preview_rows()) else None)
+        ),
         "the importer's preview",
         dialog_wait_seconds,
     )
@@ -233,6 +259,8 @@ def import_lines(
     )
 
     def lines_changed() -> tuple[int] | None:
+        if actions.window_open(PROGRESS):
+            return None
         text = actions.read_text(LINES).strip()
         if not text.isdigit() or int(text) == lines_before:
             return None

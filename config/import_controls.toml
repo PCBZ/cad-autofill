@@ -18,6 +18,9 @@ backend = "uia"
 # top-level win32 windows.
 importer_title = "Details Importer"
 file_dialog_title = "Select input file"
+# Shown while Candata reads the file into the preview ("Processing row n of m"),
+# and while it imports; the importer is locked until it closes.
+progress_title = "Progress Information"
 # Candata's option for each xlsx column, in config/excel_template.toml's order.
 # Candata only sometimes remembers these; demo_import.py checks them, never sets them.
 column_mapping = ["Product Description", "Product Number", "Classification", "Quantity", "Total Value"]
