@@ -73,20 +73,36 @@ DEFAULT_FIELDS = ("default_vfd", "default_tariff_treatment", "default_country_of
 # Windows' own hover tooltips, and the file dialog's File name autocomplete list
 # (which opens while a path is typed): lists and bubbles, never a dialog to answer.
 NOT_POPUP_CLASSES = {"tooltips_class32", "Auto-Suggest Dropdown"}
+DIALOG_CLASS = "#32770"  # every Windows message box and dialog box
+GW_OWNER = 4
 
 
-def _not_a_popup(hwnd: int) -> bool:
-    """A hidden window cannot block or catch a click (it is checked again once
-    shown); a tooltip or autocomplete list is not a dialog. Anything else new,
-    such as a Candata error box, is still an unexpected window."""
+def _window_facts(hwnd: int) -> tuple[bool, str, int]:
+    """(visible, class name, owner hwnd) of a top-level window."""
     import ctypes
 
     user32 = ctypes.windll.user32
-    if not user32.IsWindowVisible(hwnd):
-        return True
     cls = ctypes.create_unicode_buffer(256)
     user32.GetClassNameW(hwnd, cls, 256)
-    return cls.value in NOT_POPUP_CLASSES
+    return bool(user32.IsWindowVisible(hwnd)), cls.value, user32.GetWindow(hwnd, GW_OWNER) or 0
+
+
+def _not_a_popup(hwnd: int, file_dialog_hwnd: int | None) -> bool:
+    """A hidden window cannot block or catch a click (it is checked again once
+    shown); a tooltip or autocomplete list is not a dialog; and a window the file
+    dialog owns that is not itself a dialog box is one of its own helpers (the
+    autocomplete list opens and closes several of these while a path is typed).
+    Anything else new -- a Candata error box, or the file dialog's own "file not
+    found" message box -- is still an unexpected window."""
+    visible, cls, owner = _window_facts(hwnd)
+    if not visible or cls in NOT_POPUP_CLASSES:
+        return True
+    return file_dialog_hwnd is not None and owner == file_dialog_hwnd and cls != DIALOG_CLASS
+
+
+def _describe(hwnd: int) -> str:
+    visible, cls, owner = _window_facts(hwnd)
+    return f"hwnd={hwnd:#x} class={cls!r} visible={visible} owner={owner:#x}"
 
 
 class CandataUI:
@@ -294,6 +310,9 @@ def main(argv=None) -> int:
         pyautogui.screenshot(path)
 
     results: list[tuple[str, str]] = []
+    unexpected: list[
+        str
+    ] = []  # described as found, since a popup may be gone by the time a person looks
     guard = SafetyGuard(target.pid)
     try:
         with guard:
@@ -312,11 +331,16 @@ def main(argv=None) -> int:
             def check_popups() -> None:
                 current = list_windows()
                 title_counts = Counter(w.title for w in current)
+                file_dialog = [w.hwnd for w in current if w.title == ui.titles[FILE_DIALOG]]
+                file_dialog_hwnd = file_dialog[0] if len(file_dialog) == 1 else None
 
                 def is_expected(window: WindowId) -> bool:
-                    if window.hwnd in baseline_hwnds or _not_a_popup(window.hwnd):
+                    if window.hwnd in baseline_hwnds or _not_a_popup(window.hwnd, file_dialog_hwnd):
                         return True
-                    return window.title in allowed_titles and title_counts[window.title] == 1
+                    if window.title in allowed_titles and title_counts[window.title] == 1:
+                        return True
+                    unexpected.append(_describe(window.hwnd))
+                    return False
 
                 screenshots.mkdir(parents=True, exist_ok=True)
                 guard.check_for_unknown_windows(
@@ -351,6 +375,8 @@ def main(argv=None) -> int:
                 results.append((FILE_NAME, f"FAIL: {exc}"))
     except StopRun as exc:
         print(f"Stopped: {exc}")
+        for description in unexpected:
+            print(f"  unexpected window: {description}")
         return 4
 
     return print_results("import", 22, results)
