@@ -8,7 +8,8 @@
 output/<shipment>/corrections.toml is filled in, running it again applies the
 corrections and validates without calling the extraction crew. A shipment whose
 PDFs, prompts and model are unchanged reuses its saved extraction (no model call);
-`extract --fresh` calls the model again. To start a shipment over, delete
+`extract --fresh` calls the model again. Neither applies once a shipment is in
+review (a corrections.toml or saved review entries): to start it over, delete
 output/<shipment>/.
 
 Exit codes: 0 done, 1 settings error (settings.toml,
@@ -158,7 +159,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
             command.add_argument(
                 "--fresh",
                 action="store_true",
-                help="call the model again even if the PDFs, prompts and model are unchanged",
+                help="call the model again even if the PDFs, prompts and model are unchanged "
+                "(not once the shipment is in review: delete output/<shipment>/ to start over)",
             )
     args = parser.parse_args(argv)
     if args.command != "fetch" and not args.shipment.is_dir():

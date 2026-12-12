@@ -1,19 +1,14 @@
-"""src/fingerprint.py: what changes the extract fingerprint, and how it is saved."""
+"""src/fingerprint.py: what changes the extract fingerprint, and the atomic write."""
 
-import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from src.fingerprint import (
-    extract_fingerprint,
-    save_extract_fingerprint,
-    saved_extract_fingerprint,
-    write_atomic,
-)
+from src.fingerprint import extract_fingerprint, write_atomic
 
 MODEL = "openrouter/anthropic/claude-haiku-5.5"
 
@@ -70,35 +65,29 @@ class ExtractFingerprintTests(unittest.TestCase):
         self.assertNotEqual(self.key(model="openrouter/openai/gpt-5"), self.key())
 
 
-class SavedFingerprintTests(unittest.TestCase):
+class WriteAtomicTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.out = Path(directory.name)
 
-    def test_round_trip(self):
-        self.assertIsNone(saved_extract_fingerprint(self.out))
-        save_extract_fingerprint(self.out, "abc")
-        self.assertEqual(saved_extract_fingerprint(self.out), "abc")
-
-    def test_other_keys_are_kept(self):
-        (self.out / "fingerprint.json").write_text(json.dumps({"bytes": "b1", "extract": "old"}))
-        save_extract_fingerprint(self.out, "new")
-        saved = json.loads((self.out / "fingerprint.json").read_text())
-        self.assertEqual(saved, {"bytes": "b1", "extract": "new"})
-
-    def test_unreadable_file_counts_as_none(self):
-        for text in ("not json", "[1, 2]", '{"extract": 5}'):
-            (self.out / "fingerprint.json").write_text(text)
-            self.assertIsNone(saved_extract_fingerprint(self.out))
-        save_extract_fingerprint(self.out, "abc")  # and is replaced, not an error
-        self.assertEqual(saved_extract_fingerprint(self.out), "abc")
-
-    def test_write_atomic_leaves_no_temporary_file(self):
+    def test_leaves_no_temporary_file(self):
         write_atomic(self.out / "a.json", "{}")
         write_atomic(self.out / "a.json", '{"x": 1}')
         self.assertEqual([p.name for p in self.out.iterdir()], ["a.json"])
         self.assertEqual((self.out / "a.json").read_text(), '{"x": 1}')
+
+    def test_a_failed_write_keeps_the_old_file_whole(self):
+        """Interrupted before the rename: the old content survives, the temporary file goes."""
+        path = self.out / "a.json"
+        write_atomic(path, '{"old": true}')
+        with (
+            mock.patch("src.fingerprint.os.replace", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            write_atomic(path, '{"new": true}')
+        self.assertEqual(path.read_text(), '{"old": true}')
+        self.assertEqual([p.name for p in self.out.iterdir()], ["a.json"])
 
 
 if __name__ == "__main__":

@@ -446,6 +446,9 @@ class ExtractCacheTests(unittest.TestCase):
         self.assertEqual(len(documents), 3)
         return self.key
 
+    def saved(self) -> dict:
+        return json.loads((self.output_dir / "extraction.json").read_text())
+
     def run_flow(self, extractor, *, fresh: bool = False):
         from src.flow import run_extract
 
@@ -464,10 +467,7 @@ class ExtractCacheTests(unittest.TestCase):
         extractor = FakeExtractor(make_shipment())
         self.assertEqual(self.run_flow(extractor).outcome, OUTCOME_DONE)
         first = (self.output_dir / "shipment.json").read_text()
-        self.assertTrue((self.output_dir / "extraction.json").exists())
-        self.assertEqual(
-            json.loads((self.output_dir / "fingerprint.json").read_text()), {"extract": "k1"}
-        )
+        self.assertEqual(self.saved()["fingerprint"], "k1")
         state = self.run_flow(extractor)
         self.assertEqual(state.outcome, OUTCOME_DONE)
         self.assertEqual(len(extractor.calls), 1)  # no second call
@@ -482,9 +482,28 @@ class ExtractCacheTests(unittest.TestCase):
         state = self.run_flow(extractor)
         self.assertEqual(len(extractor.calls), 2)
         self.assertNotIn("reused", " ".join(state.messages))
-        self.assertEqual(
-            json.loads((self.output_dir / "fingerprint.json").read_text()), {"extract": "k2"}
-        )
+        self.assertEqual(self.saved()["fingerprint"], "k2")
+
+    def test_an_extraction_saved_under_another_fingerprint_is_not_reused(self):
+        """The fingerprint travels with its result: going back to k1 after a k2 run (k2's
+        result now saved) extracts again instead of reusing k2's result for k1 (PR #71)."""
+        extractor = FakeExtractor(make_shipment())
+        self.run_flow(extractor)
+        self.key = "k2"
+        self.run_flow(extractor)
+        self.key = "k1"
+        self.run_flow(extractor)
+        self.assertEqual(len(extractor.calls), 3)
+        self.assertEqual(self.saved()["fingerprint"], "k1")
+
+    def test_a_saved_extraction_without_a_fingerprint_extracts_again(self):
+        extractor = FakeExtractor(make_shipment())
+        self.run_flow(extractor)
+        shipment = self.saved()["shipment"]
+        for saved in (shipment, [shipment], {"shipment": shipment}):
+            (self.output_dir / "extraction.json").write_text(json.dumps(saved))
+            self.run_flow(extractor)
+        self.assertEqual(len(extractor.calls), 4)
 
     def test_fresh_extracts_again_and_replaces_the_saved_extraction(self):
         self.run_flow(FakeExtractor(make_shipment()))
@@ -493,7 +512,7 @@ class ExtractCacheTests(unittest.TestCase):
         state = self.run_flow(extractor, fresh=True)
         self.assertEqual(len(extractor.calls), 1)
         self.assertNotIn("reused", " ".join(state.messages))
-        saved = Shipment.model_validate_json((self.output_dir / "extraction.json").read_text())
+        saved = Shipment.model_validate(self.saved()["shipment"])
         self.assertEqual(saved.invoice_total.value, 2500.0)
 
     def test_a_failed_extraction_leaves_nothing_cached(self):
@@ -504,7 +523,6 @@ class ExtractCacheTests(unittest.TestCase):
 
         self.assertEqual(self.run_flow(extractor).outcome, OUTCOME_EXTRACTION_FAILED)
         self.assertFalse((self.output_dir / "extraction.json").exists())
-        self.assertFalse((self.output_dir / "fingerprint.json").exists())
 
     def test_an_unreadable_saved_extraction_extracts_again(self):
         extractor = FakeExtractor(make_shipment())
@@ -520,7 +538,7 @@ class ExtractCacheTests(unittest.TestCase):
         extractor = FakeExtractor(make_shipment())
         self.run_flow(extractor)  # resume: corrections applied, no extractor
         self.assertEqual(extractor.calls, [])
-        saved = Shipment.model_validate_json((self.output_dir / "extraction.json").read_text())
+        saved = Shipment.model_validate(self.saved()["shipment"])
         self.assertIsNone(saved.validation)
         self.assertEqual(saved.review, [])
 

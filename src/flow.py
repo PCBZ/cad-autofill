@@ -15,6 +15,7 @@ file is src/excel_writer.py (#11). classify is a stub until #18 and #19.
 The Flow state is not persisted: a stopped run resumes from output/<shipment>/shipment.json.
 """
 
+import json
 from collections.abc import Callable
 from pathlib import Path
 
@@ -22,12 +23,7 @@ from crewai.flow.flow import Flow, listen, or_, router, start
 from opentelemetry.trace import Span
 
 from src import excel_writer, report, review, validator
-from src.fingerprint import (
-    EXTRACTION,
-    save_extract_fingerprint,
-    saved_extract_fingerprint,
-    write_atomic,
-)
+from src.fingerprint import EXTRACTION, write_atomic
 from src.schema import Email, Shipment, ShipmentState
 from src.telemetry import RunTrace
 from src.text.pdf_text import PdfReadError, PdfText, read_pdf
@@ -185,23 +181,22 @@ class ShipmentFlow(Flow[ShipmentState]):
             span.set_attribute("lines", len(shipment.lines))
 
     def _saved_extraction(self, key: str) -> Shipment | None:
-        """The saved extraction, if its fingerprint is this one and it still loads."""
-        if saved_extract_fingerprint(self.output_dir) != key:
-            return None
+        """The saved extraction, if it was saved with this fingerprint and still loads."""
         try:
-            return Shipment.model_validate_json(
-                (self.output_dir / EXTRACTION).read_text(encoding="utf-8")
-            )
+            saved = json.loads((self.output_dir / EXTRACTION).read_text(encoding="utf-8"))
+            if not isinstance(saved, dict) or saved.get("fingerprint") != key:
+                return None
+            return Shipment.model_validate(saved.get("shipment"))
         except (OSError, ValueError):
             return None  # missing, unreadable or an older format: extract again
 
     def _save_extraction(self, shipment: Shipment, key: str) -> None:
-        # The result first: a fingerprint on disk always has its extraction next to it.
-        write_atomic(
-            self.output_dir / EXTRACTION,
-            shipment.model_dump_json(indent=2, by_alias=True, exclude_none=True),
-        )
-        save_extract_fingerprint(self.output_dir, key)
+        # One file, one atomic write: the fingerprint and its result are replaced together.
+        saved = {
+            "fingerprint": key,
+            "shipment": shipment.model_dump(mode="json", by_alias=True, exclude_none=True),
+        }
+        write_atomic(self.output_dir / EXTRACTION, json.dumps(saved, indent=2) + "\n")
 
     @listen("resume")
     def apply_corrections(self) -> None:

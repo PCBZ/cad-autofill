@@ -4,8 +4,9 @@ The fingerprint is a SHA-256 over the PDFs' bytes (each hashed, then sorted, so 
 attachment order do not matter), the prompt files and the model name. Code changes are left out
 on purpose; after one, `main.py extract --fresh` extracts again.
 
-The fingerprint goes to output/<shipment>/fingerprint.json and the extractor's shipment to
-extraction.json, both written atomically (temporary file, then rename), the fingerprint last.
+The fingerprint is saved inside output/<shipment>/extraction.json, next to the extractor's
+shipment, in one atomic write (temporary file, then rename): the two are always replaced
+together, so an interrupted save can never pair a fingerprint with another run's result.
 """
 
 import hashlib
@@ -14,7 +15,6 @@ import os
 import tempfile
 from pathlib import Path
 
-FINGERPRINT = "fingerprint.json"
 EXTRACTION = "extraction.json"
 
 
@@ -45,26 +45,3 @@ def write_atomic(path: Path, text: str) -> None:
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
-
-
-def saved_extract_fingerprint(output_dir: Path) -> str | None:
-    """The extract fingerprint saved in output_dir; None if there is none or it is unreadable."""
-    try:
-        saved = json.loads((output_dir / FINGERPRINT).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    value = saved.get("extract") if isinstance(saved, dict) else None
-    return value if isinstance(value, str) else None
-
-
-def save_extract_fingerprint(output_dir: Path, fingerprint: str) -> None:
-    """Record the extract fingerprint, keeping any other keys fingerprint.json holds."""
-    path = output_dir / FINGERPRINT
-    try:
-        saved = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        saved = {}
-    if not isinstance(saved, dict):
-        saved = {}
-    saved["extract"] = fingerprint
-    write_atomic(path, json.dumps(saved, indent=2) + "\n")
