@@ -22,6 +22,8 @@ Rehearsal on an entry that must not change (adds, deletes and saves nothing):
     python tools/demo_import.py --output-dir output/<shipment> --stop-before-ok
   with Candata on an empty CCI's Details tab: every step up to the importer's preview
   runs, then Cancel is clicked instead of OK and the CCI's Lines count is re-checked.
+  For a hand-made xlsx instead of `main.py extract` output:
+    python tools/demo_import.py --xlsx <file.xlsx> --expected-rows <N> --stop-before-ok
 
 Dry run:
 1. `python main.py extract <shipment>`, so output/<shipment>/invoice_lines.xlsx and
@@ -212,6 +214,14 @@ def parse_args(argv=None) -> argparse.Namespace:
     )
     p.add_argument("--output-dir", type=Path, help="output/<shipment> from `main.py extract`")
     p.add_argument(
+        "--xlsx",
+        type=Path,
+        help="import this xlsx instead (e.g. a hand-made one); needs --expected-rows",
+    )
+    p.add_argument(
+        "--expected-rows", type=int, help="data rows in --xlsx, not counting the heading row"
+    )
+    p.add_argument(
         "--check-only",
         action="store_true",
         help="only locate the controls in the windows open now; never clicks or types",
@@ -237,8 +247,12 @@ def parse_args(argv=None) -> argparse.Namespace:
         help="exact window handle (decimal or 0x hex)",
     )
     args = p.parse_args(argv)
-    if not args.check_only and args.output_dir is None:
-        p.error("--output-dir is required unless --check-only")
+    if args.xlsx and args.output_dir:
+        p.error("give either --output-dir or --xlsx, not both")
+    if args.xlsx and args.expected_rows is None:
+        p.error("--xlsx needs --expected-rows")
+    if not args.check_only and not args.xlsx and args.output_dir is None:
+        p.error("--output-dir (or --xlsx) is required unless --check-only")
     return args
 
 
@@ -284,18 +298,24 @@ def main(argv=None) -> int:
     if args.check_only:
         return _check_only(ui, config)
 
-    xlsx = args.output_dir / FILE_NAME
-    shipment_path = args.output_dir / "shipment.json"
-    try:
-        lines = json.loads(shipment_path.read_text(encoding="utf-8")).get("lines", [])
-    except (OSError, ValueError) as exc:
-        print(f"Could not read {shipment_path}: {exc}")
-        return 1
-    expected_total = round(sum(float(line["amount"]) for line in lines), 2)
+    if args.xlsx:
+        # A hand-made file: no shipment.json, so no total to check.
+        xlsx, expected_rows, expected_total = args.xlsx, args.expected_rows, None
+        screenshots = Path("output") / "demo_import" / "screenshots"
+    else:
+        xlsx = args.output_dir / FILE_NAME
+        shipment_path = args.output_dir / "shipment.json"
+        try:
+            lines = json.loads(shipment_path.read_text(encoding="utf-8")).get("lines", [])
+        except (OSError, ValueError) as exc:
+            print(f"Could not read {shipment_path}: {exc}")
+            return 1
+        expected_rows = len(lines)
+        expected_total = round(sum(float(line["amount"]) for line in lines), 2)
+        screenshots = args.output_dir / "screenshots"
 
     control_wait = settings.get("timeouts", {}).get("control_wait_seconds", 10)
     import_wait = settings.get("timeouts", {}).get("import_wait_seconds", 60)
-    screenshots = args.output_dir / "screenshots"
 
     def list_windows() -> list[WindowId]:
         return [
@@ -355,7 +375,7 @@ def main(argv=None) -> int:
                     guard,
                     _actions(ui),
                     xlsx,
-                    len(lines),
+                    expected_rows,
                     import_settings,
                     expected_total=expected_total,
                     dialog_wait_seconds=control_wait,
