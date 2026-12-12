@@ -12,6 +12,7 @@ from typing import Literal
 
 import xlsxwriter
 from pydantic import Field, ValidationError, model_validator
+from xlsxwriter.exceptions import FileCreateError
 from xlsxwriter.format import Format
 
 from src.schema import Line, Strict
@@ -101,6 +102,8 @@ def write_lines(lines: list[Line], path: Path, template: Template) -> int:
     Written with XlsxWriter, not openpyxl: openpyxl stores every text cell as an inline
     string, which Candata's Details Importer reads as empty, while XlsxWriter uses a
     shared-strings table the way Excel itself does.
+
+    Raises OSError if the file cannot be written (e.g. it is open in Excel).
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     workbook = xlsxwriter.Workbook(str(path))
@@ -117,7 +120,12 @@ def write_lines(lines: list[Line], path: Path, template: Template) -> int:
             else:
                 number = int(value) if column.type == "integer" else float(value)
                 sheet.write_number(row, col, number, formats[col])
-    workbook.close()
+    try:
+        workbook.close()
+    except FileCreateError as e:
+        # XlsxWriter wraps the OSError; hand callers the original, strerror and all.
+        cause = e.args[0] if e.args and isinstance(e.args[0], OSError) else OSError(str(e))
+        raise cause from e
     return len(lines)
 
 

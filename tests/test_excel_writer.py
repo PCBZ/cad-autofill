@@ -159,6 +159,14 @@ class WriteTests(unittest.TestCase):
         self.assertEqual(excel_writer.write_lines([], self.path, self.template), 0)
         self.assertEqual(openpyxl.load_workbook(self.path)["Lines"].max_row, 1)
 
+    def test_an_unwritable_file_raises_oserror_with_its_strerror(self):
+        # src/flow.py tells the person to close the file in Excel on an OSError.
+        self.path.mkdir(parents=True)  # cannot be written, like a file open in Excel
+        lines = Shipment.model_validate(make_shipment()).lines
+        with self.assertRaises(OSError) as ctx:
+            excel_writer.write_lines(lines, self.path, self.template)
+        self.assertTrue(ctx.exception.strerror)
+
 
 if __name__ == "__main__":
     unittest.main()
