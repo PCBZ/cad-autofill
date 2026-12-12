@@ -72,9 +72,10 @@ FILE_NAME = "invoice_lines.xlsx"
 DEFAULT_CONFIG = Path("config/import_controls.toml")
 DEFAULT_SETTINGS = Path("config/settings.toml")
 DEFAULT_FIELDS = ("default_vfd", "default_tariff_treatment", "default_country_of_origin")
-# Windows' own hover tooltips, and the file dialog's File name autocomplete list
-# (which opens while a path is typed): lists and bubbles, never a dialog to answer.
-NOT_POPUP_CLASSES = {"tooltips_class32", "Auto-Suggest Dropdown"}
+# Windows' own hover tooltips, the file dialog's File name autocomplete list (which
+# opens while a path is typed), and the drop shadow Windows draws under such a list
+# (an unowned window that takes no input): never a dialog to answer.
+NOT_POPUP_CLASSES = {"tooltips_class32", "Auto-Suggest Dropdown", "SysShadow"}
 DIALOG_CLASS = "#32770"  # every Windows message box and dialog box
 GW_OWNER = 4
 
