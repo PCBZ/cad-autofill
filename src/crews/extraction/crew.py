@@ -33,6 +33,7 @@ from src.crews.extraction.outputs import (
     Reconciled,
     SpecialistDocument,
 )
+from src.fingerprint import extract_fingerprint
 from src.flow import ExtractionError
 from src.schema import Header, HeaderField, Shipment
 from src.text.pdf_text import PdfText
@@ -212,6 +213,15 @@ def extract_shipment(
 def make_extractor(settings: dict) -> Callable[[list[PdfText]], Shipment]:
     """The `extractor` ShipmentFlow calls with the PDFs: extract_shipment, settings filled in."""
     return functools.partial(extract_shipment, settings=settings)
+
+
+def make_fingerprint(settings: dict) -> Callable[[list[PdfText]], str]:
+    """The extract fingerprint ShipmentFlow checks before calling the extractor (#50): the PDFs,
+    the prompt files in config/ and the model."""
+    model = settings["models"]["extraction"]
+    return lambda documents: extract_fingerprint(
+        [Path(d.path) for d in documents], CONFIG_DIR, model
+    )
 
 
 def _record_usage(crew: Crew) -> None:
