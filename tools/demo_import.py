@@ -18,6 +18,11 @@ Check the config first (read-only, never clicks or types):
   with Candata on a CCI's Details tab; open the importer (and its Browse... dialog)
   by hand first to check their controls too, then Cancel them.
 
+Rehearsal on an entry that must not change (adds, deletes and saves nothing):
+    python tools/demo_import.py --output-dir output/<shipment> --stop-before-ok
+  with Candata on an empty CCI's Details tab: every step up to the importer's preview
+  runs, then Cancel is clicked instead of OK and the CCI's Lines count is re-checked.
+
 Dry run:
 1. `python main.py extract <shipment>`, so output/<shipment>/invoice_lines.xlsx and
    shipment.json both exist.
@@ -179,6 +184,12 @@ def parse_args(argv=None) -> argparse.Namespace:
         help="only locate the controls in the windows open now; never clicks or types",
     )
     p.add_argument(
+        "--stop-before-ok",
+        action="store_true",
+        help="run every step and check up to the preview, then click Cancel, not OK: "
+        "nothing is added to the entry",
+    )
+    p.add_argument(
         "--config", type=Path, default=DEFAULT_CONFIG, help="path to import_controls.toml"
     )
     p.add_argument("--settings", type=Path, default=DEFAULT_SETTINGS, help="path to settings.toml")
@@ -309,10 +320,16 @@ def main(argv=None) -> int:
                     dialog_wait_seconds=control_wait,
                     import_wait_seconds=import_wait,
                     check_popups=check_popups,
+                    stop_before_ok=args.stop_before_ok,
                 )
-                results.append(
-                    (FILE_NAME, f"PASS: imported {imported} row(s), Lines and Total Amount match")
-                )
+                if args.stop_before_ok:
+                    outcome = (
+                        f"PASS (stopped before OK): preview showed {imported} row(s); "
+                        "Cancel clicked, Lines unchanged"
+                    )
+                else:
+                    outcome = f"PASS: imported {imported} row(s), Lines and Total Amount match"
+                results.append((FILE_NAME, outcome))
             except ImporterError as exc:
                 results.append((FILE_NAME, f"FAIL: {exc}"))
     except StopRun as exc:

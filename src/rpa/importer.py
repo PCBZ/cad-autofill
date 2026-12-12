@@ -46,6 +46,7 @@ BROWSE_BUTTON = "browse_button"
 FILE_NAME = "file_name"
 SKIP_TOP_ROWS = "skip_top_rows"
 OK_BUTTON = "ok_button"
+CANCEL_BUTTON = "cancel_button"
 FILE_DIALOG_PATH = "file_dialog_path"
 FILE_DIALOG_OPEN = "file_dialog_open"
 
@@ -111,10 +112,15 @@ def import_lines(
     dialog_wait_seconds: float = 10,
     import_wait_seconds: float = 60,
     check_popups: Callable[[], None] = lambda: None,
+    stop_before_ok: bool = False,
 ) -> int:
     """Import `xlsx` into the CCI on screen and verify it against `expected_rows`
     (the number of `lines` in shipment.json) and, if given, `expected_total` (the
     sum of their amounts).
+
+    With `stop_before_ok`, every step and check runs up to the preview, then Cancel
+    is clicked instead of OK and the CCI's Lines count must be unchanged: a rehearsal
+    that adds nothing to the entry. Returns the preview's row count then.
 
     Returns the imported row count. Raises `ImporterError` for any check that
     fails (see the module docstring), and `StopRun` (via `guard`) if Esc is pressed,
@@ -181,10 +187,14 @@ def import_lines(
 
     mapping = act(actions.column_mapping)
     if mapping != list(settings.column_mapping):
+        then = (
+            "click Cancel"
+            if stop_before_ok
+            else "set the columns by hand and finish this import yourself, or click Cancel and rerun"
+        )
         raise ImporterError(
             f"the importer's columns are {mapping}, not {list(settings.column_mapping)}. "
-            "Nothing was imported: set the columns by hand and finish this import yourself, "
-            "or click Cancel and rerun"
+            f"Nothing was imported: {then}"
         )
 
     # `wait_until` only accepts a truthy result: wrap counts in a 1-tuple so a
@@ -199,6 +209,21 @@ def import_lines(
             f"the importer's preview shows {preview} row(s), expected {expected_rows}. "
             "Nothing was imported: check Skip Rows and the file, then click Cancel"
         )
+
+    if stop_before_ok:
+        act(lambda: actions.click(CANCEL_BUTTON))
+        wait_for(
+            lambda: not actions.window_open(IMPORTER),
+            "Details Importer to close",
+            dialog_wait_seconds,
+        )
+        lines_after = _count(act(lambda: actions.read_text(LINES)), "Lines count")
+        if lines_after != lines_before:
+            raise ImporterError(
+                f"the CCI's Lines count changed from {lines_before} to {lines_after} "
+                "although Cancel was clicked; check Candata by hand"
+            )
+        return preview
 
     act(lambda: actions.click(OK_BUTTON))
     wait_for(

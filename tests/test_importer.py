@@ -72,6 +72,8 @@ class FakeCandata:
                 self.windows.discard("importer")
                 self.text["lines"] = str(self.preview())
                 self.text["total_amount"] = self.total_after_import
+            elif control == "cancel_button":
+                self.windows.discard("importer")
 
         def select_all(control):
             self.text[control] = ""
@@ -122,6 +124,40 @@ class ImportLinesTests(unittest.TestCase):
         self.assertEqual(candata.text["default_vfd"], "13")
         self.assertEqual(candata.text["default_tariff_treatment"], "2")
         self.assertEqual(candata.text["default_country_of_origin"], "CN")
+
+    def test_stop_before_ok_checks_everything_then_cancels_without_importing(self):
+        candata = FakeCandata(data_rows=2)
+        self.assertEqual(self.run_import(candata, stop_before_ok=True), 2)
+        self.assertNotIn(OK_BUTTON, candata.clicks)
+        self.assertEqual(candata.clicks[-1], "cancel_button")
+        self.assertEqual(candata.windows, set())
+        self.assertEqual(candata.text["lines"], "0")
+
+    def test_stop_before_ok_still_stops_on_a_preview_mismatch_before_cancel(self):
+        candata = FakeCandata(data_rows=3)
+        with self.assertRaisesRegex(ImporterError, "preview shows 3 row"):
+            self.run_import(candata, expected_rows=2, stop_before_ok=True)
+        self.assertNotIn(OK_BUTTON, candata.clicks)
+        self.assertNotIn("cancel_button", candata.clicks)
+
+    def test_stop_before_ok_reports_lines_changing_despite_cancel(self):
+        candata = FakeCandata()
+        actions = candata.actions()
+        real_click = actions.click
+
+        def click(control):
+            real_click(control)
+            if control == "cancel_button":
+                candata.text["lines"] = "2"
+
+        actions.click = click
+        with self.assertRaisesRegex(ImporterError, "changed from 0 to 2"):
+            self.run_import(candata, actions=actions, stop_before_ok=True)
+
+    def test_wrong_mapping_in_a_rehearsal_says_to_click_cancel(self):
+        candata = FakeCandata(mapping=["Ignore"] * 5)
+        with self.assertRaisesRegex(ImporterError, "Nothing was imported: click Cancel$"):
+            self.run_import(candata, stop_before_ok=True)
 
     def test_missing_xlsx_stops_before_any_click(self):
         candata = FakeCandata()

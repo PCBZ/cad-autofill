@@ -68,6 +68,10 @@ locator = { title = "Default Country Of Origin", control_type = "Edit" }
 screen = "importer"
 locator = { title = "OK", control_type = "Button" }
 
+[cancel_button]
+screen = "importer"
+locator = { title = "Cancel", control_type = "Button" }
+
 # -- Select input file (the standard Windows dialog Browse... opens) ------------
 
 [file_dialog_path]
