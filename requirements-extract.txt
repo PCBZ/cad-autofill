@@ -18,7 +18,8 @@ pyyaml>=6.0                  # crew agents.yaml / tasks.yaml (installed with cre
 typesafe-sdk>=0.7.5          # Jev via OpenRouter
 
 pydantic>=2.5
-openpyxl>=3.1
+XlsxWriter>=3.1              # writes invoice_lines.xlsx (see src/excel_writer.py for why not openpyxl)
+openpyxl>=3.1                # tests read invoice_lines.xlsx back
 tomli-w>=1.0                 # write corrections.toml (reading TOML uses stdlib tomllib)
 jinja2>=3.1                  # validation_report.md template (installed with crewai anyway)
 python-dotenv>=1.0

@@ -3,6 +3,7 @@
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -143,9 +144,28 @@ class WriteTests(unittest.TestCase):
         sheet = openpyxl.load_workbook(self.path)["Lines"]
         self.assertEqual([row[1] for row in sheet.iter_rows(min_row=2, values_only=True)], [1, 2])
 
+    def test_text_goes_in_a_shared_strings_table_not_inline(self):
+        # Candata's Details Importer reads inline strings as empty cells.
+        self.write()
+        with zipfile.ZipFile(self.path) as z:
+            sheet_xml = z.read("xl/worksheets/sheet1.xml").decode("utf-8")
+            shared = z.read("xl/sharedStrings.xml").decode("utf-8")
+        self.assertNotIn("inlineStr", sheet_xml)
+        self.assertIn('t="s"', sheet_xml)
+        self.assertIn("<t>HS</t>", shared)
+        self.assertIn("<t>7318.15</t>", shared)
+
     def test_no_lines_writes_only_the_headings(self):
         self.assertEqual(excel_writer.write_lines([], self.path, self.template), 0)
         self.assertEqual(openpyxl.load_workbook(self.path)["Lines"].max_row, 1)
+
+    def test_an_unwritable_file_raises_oserror_with_its_strerror(self):
+        # src/flow.py tells the person to close the file in Excel on an OSError.
+        self.path.mkdir(parents=True)  # cannot be written, like a file open in Excel
+        lines = Shipment.model_validate(make_shipment()).lines
+        with self.assertRaises(OSError) as ctx:
+            excel_writer.write_lines(lines, self.path, self.template)
+        self.assertTrue(ctx.exception.strerror)
 
 
 if __name__ == "__main__":
