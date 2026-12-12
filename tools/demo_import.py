@@ -70,6 +70,23 @@ FILE_NAME = "invoice_lines.xlsx"
 DEFAULT_CONFIG = Path("config/import_controls.toml")
 DEFAULT_SETTINGS = Path("config/settings.toml")
 DEFAULT_FIELDS = ("default_vfd", "default_tariff_treatment", "default_country_of_origin")
+# Windows' own hover tooltips, and the file dialog's File name autocomplete list
+# (which opens while a path is typed): lists and bubbles, never a dialog to answer.
+NOT_POPUP_CLASSES = {"tooltips_class32", "Auto-Suggest Dropdown"}
+
+
+def _not_a_popup(hwnd: int) -> bool:
+    """A hidden window cannot block or catch a click (it is checked again once
+    shown); a tooltip or autocomplete list is not a dialog. Anything else new,
+    such as a Candata error box, is still an unexpected window."""
+    import ctypes
+
+    user32 = ctypes.windll.user32
+    if not user32.IsWindowVisible(hwnd):
+        return True
+    cls = ctypes.create_unicode_buffer(256)
+    user32.GetClassNameW(hwnd, cls, 256)
+    return cls.value in NOT_POPUP_CLASSES
 
 
 class CandataUI:
@@ -297,7 +314,7 @@ def main(argv=None) -> int:
                 title_counts = Counter(w.title for w in current)
 
                 def is_expected(window: WindowId) -> bool:
-                    if window.hwnd in baseline_hwnds:
+                    if window.hwnd in baseline_hwnds or _not_a_popup(window.hwnd):
                         return True
                     return window.title in allowed_titles and title_counts[window.title] == 1
 
