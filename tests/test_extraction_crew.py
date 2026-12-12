@@ -552,6 +552,21 @@ class ConfigTests(unittest.TestCase):
             _, example = tasks[name]["expected_output"].split("never copy them):\n")
             model.model_validate_json(example)  # raises if the example is out of date
 
+    def test_the_fingerprint_covers_the_pdfs_the_prompts_and_the_model(self):
+        from src.crews.extraction.crew import CONFIG_DIR, make_fingerprint
+        from src.fingerprint import extract_fingerprint
+        from src.text.pdf_text import PdfText
+
+        with tempfile.TemporaryDirectory() as directory:
+            pdf = Path(directory) / "bl.pdf"
+            pdf.write_bytes(b"%PDF bl")
+            documents = [PdfText(path=str(pdf), pages=[], scanned=False)]
+            settings = {"models": {"extraction": "openrouter/a/model"}}
+            key = make_fingerprint(settings)(documents)
+            self.assertEqual(key, extract_fingerprint([pdf], CONFIG_DIR, "openrouter/a/model"))
+            other = {"models": {"extraction": "openrouter/b/model"}}
+            self.assertNotEqual(make_fingerprint(other)(documents), key)
+
     def test_every_document_type_has_title_phrases(self):
         import tomllib
 

@@ -425,6 +425,133 @@ class FlowTests(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE_CREWAI, "needs requirements-extract.txt")
+class ExtractCacheTests(unittest.TestCase):
+    """#50: an unchanged shipment reuses its saved extraction; --fresh calls the extractor."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        self.shipment_dir = root / "inbox" / "s1"
+        self.shipment_dir.mkdir(parents=True)
+        self.output_dir = root / "output" / "s1"
+        for name in ("bl", "ci", "emf"):
+            doc = pymupdf.open()
+            add_text_page(doc, [f"{name.upper()} " + line for line in INVOICE_LINES])
+            doc.save(self.shipment_dir / f"{name}.pdf")
+            doc.close()
+        self.key = "k1"
+
+    def fingerprint(self, documents):
+        self.assertEqual(len(documents), 3)
+        return self.key
+
+    def saved(self) -> dict:
+        return json.loads((self.output_dir / "extraction.json").read_text())
+
+    def run_flow(self, extractor, *, fresh: bool = False):
+        from src.flow import run_extract
+
+        return run_extract(
+            SETTINGS,
+            self.shipment_dir,
+            self.output_dir,
+            extractor=extractor,
+            fingerprint=self.fingerprint,
+            fresh=fresh,
+        )
+
+    def test_an_unchanged_shipment_reuses_the_saved_extraction(self):
+        from src.flow import OUTCOME_DONE
+
+        extractor = FakeExtractor(make_shipment())
+        self.assertEqual(self.run_flow(extractor).outcome, OUTCOME_DONE)
+        first = (self.output_dir / "shipment.json").read_text()
+        self.assertEqual(self.saved()["fingerprint"], "k1")
+        state = self.run_flow(extractor)
+        self.assertEqual(state.outcome, OUTCOME_DONE)
+        self.assertEqual(len(extractor.calls), 1)  # no second call
+        self.assertIn("reused the saved extraction", state.messages[0])
+        self.assertIn("--fresh", state.messages[0])
+        self.assertEqual((self.output_dir / "shipment.json").read_text(), first)
+
+    def test_a_changed_fingerprint_extracts_again(self):
+        extractor = FakeExtractor(make_shipment())
+        self.run_flow(extractor)
+        self.key = "k2"  # a PDF, a prompt or the model changed
+        state = self.run_flow(extractor)
+        self.assertEqual(len(extractor.calls), 2)
+        self.assertNotIn("reused", " ".join(state.messages))
+        self.assertEqual(self.saved()["fingerprint"], "k2")
+
+    def test_an_extraction_saved_under_another_fingerprint_is_not_reused(self):
+        """The fingerprint travels with its result: going back to k1 after a k2 run (k2's
+        result now saved) extracts again instead of reusing k2's result for k1 (PR #71)."""
+        extractor = FakeExtractor(make_shipment())
+        self.run_flow(extractor)
+        self.key = "k2"
+        self.run_flow(extractor)
+        self.key = "k1"
+        self.run_flow(extractor)
+        self.assertEqual(len(extractor.calls), 3)
+        self.assertEqual(self.saved()["fingerprint"], "k1")
+
+    def test_a_saved_extraction_without_a_fingerprint_extracts_again(self):
+        extractor = FakeExtractor(make_shipment())
+        self.run_flow(extractor)
+        shipment = self.saved()["shipment"]
+        for saved in (shipment, [shipment], {"shipment": shipment}):
+            (self.output_dir / "extraction.json").write_text(json.dumps(saved))
+            self.run_flow(extractor)
+        self.assertEqual(len(extractor.calls), 4)
+
+    def test_fresh_extracts_again_and_replaces_the_saved_extraction(self):
+        self.run_flow(FakeExtractor(make_shipment()))
+        redone = make_shipment(invoice_total={"value": 2500.0, "source": "ci"})
+        extractor = FakeExtractor(redone)
+        state = self.run_flow(extractor, fresh=True)
+        self.assertEqual(len(extractor.calls), 1)
+        self.assertNotIn("reused", " ".join(state.messages))
+        saved = Shipment.model_validate(self.saved()["shipment"])
+        self.assertEqual(saved.invoice_total.value, 2500.0)
+
+    def test_a_failed_extraction_leaves_nothing_cached(self):
+        from src.flow import OUTCOME_EXTRACTION_FAILED, ExtractionError
+
+        def extractor(documents):
+            raise ExtractionError("cannot tell what x.pdf is")
+
+        self.assertEqual(self.run_flow(extractor).outcome, OUTCOME_EXTRACTION_FAILED)
+        self.assertFalse((self.output_dir / "extraction.json").exists())
+
+    def test_an_unreadable_saved_extraction_extracts_again(self):
+        extractor = FakeExtractor(make_shipment())
+        self.run_flow(extractor)
+        (self.output_dir / "extraction.json").write_text("{not json")
+        self.run_flow(extractor)
+        self.assertEqual(len(extractor.calls), 2)
+
+    def test_the_saved_extraction_is_the_extractors_answer(self):
+        """Validation and corrections go to shipment.json, never into extraction.json."""
+        self.run_flow(FakeExtractor(conflict_shipment()))
+        fill_in(self.output_dir, {"invoice_total": "2500", "header.gross_weight": "1240"})
+        extractor = FakeExtractor(make_shipment())
+        self.run_flow(extractor)  # resume: corrections applied, no extractor
+        self.assertEqual(extractor.calls, [])
+        saved = Shipment.model_validate(self.saved()["shipment"])
+        self.assertIsNone(saved.validation)
+        self.assertEqual(saved.review, [])
+
+    def test_reviewed_mode_comes_first_even_with_fresh(self):
+        self.run_flow(FakeExtractor(conflict_shipment()))
+        fill_in(self.output_dir, {"invoice_total": "2500", "header.gross_weight": "1240"})
+        self.run_flow(FakeExtractor(make_shipment()))
+        extractor = FakeExtractor(make_shipment())
+        state = self.run_flow(extractor, fresh=True)
+        self.assertEqual(extractor.calls, [])
+        self.assertIn("used the reviewed", state.messages[0])
+
+
 class MainExtractTests(unittest.TestCase):
     """`main.extract` end to end: exit codes and what it tells the person."""
 
@@ -477,6 +604,15 @@ class MainExtractTests(unittest.TestCase):
         self.assertIn("excel_template.toml is not right", err)
         self.assertEqual(out, "")
         self.assertFalse((self.root / "output" / "s1").exists())
+
+    def test_fresh_is_an_extract_option_only(self):
+        import main
+
+        folder = str(self.shipment_dir)
+        self.assertFalse(main.parse_args(["extract", folder]).fresh)
+        self.assertTrue(main.parse_args(["extract", folder, "--fresh"]).fresh)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            main.parse_args(["fill", folder, "--fresh"])
 
     def test_lists_other_shipments_waiting_for_review(self):
         waiting = self.root / "output" / "s0"
