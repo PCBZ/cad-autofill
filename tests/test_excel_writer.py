@@ -94,6 +94,17 @@ class TemplateTests(unittest.TestCase):
         with self.assertRaisesRegex(excel_writer.TemplateError, "characters Excel refuses: /"):
             self.load(TEMPLATE_TOML.replace('sheet = "Lines"', 'sheet = "Lines/2026"'))
 
+    def test_sheet_name_starting_or_ending_with_an_apostrophe(self):
+        for name in ("'Lines", "Lines'"):
+            with (
+                self.subTest(name=name),
+                self.assertRaisesRegex(excel_writer.TemplateError, "apostrophe"),
+            ):
+                self.load(TEMPLATE_TOML.replace('sheet = "Lines"', f'sheet = "{name}"'))
+        # An apostrophe inside the name is fine for Excel.
+        text = TEMPLATE_TOML.replace('sheet = "Lines"', 'sheet = "Bob\'s lines"')
+        self.assertEqual(self.load(text).meta.sheet, "Bob's lines")
+
     def test_format_only_on_decimal_columns(self):
         text = TEMPLATE_TOML.replace('type = "integer"', 'type = "integer"\nformat = "0"')
         with self.assertRaisesRegex(excel_writer.TemplateError, "only for decimal"):

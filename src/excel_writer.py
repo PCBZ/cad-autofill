@@ -66,6 +66,10 @@ class Meta(Strict):
             raise ValueError(
                 f"sheet name {self.sheet!r} has characters Excel refuses: {' '.join(refused)}"
             )
+        if self.sheet.startswith("'") or self.sheet.endswith("'"):
+            raise ValueError(
+                f"sheet name {self.sheet!r} cannot start or end with an apostrophe (Excel refuses it)"
+            )
         return self
 
 
