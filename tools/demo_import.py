@@ -58,6 +58,7 @@ from src.rpa.importer import (
 )
 from src.rpa.locate import (
     ConfigError,
+    FieldCheckError,
     PywinautoView,
     check_screen,
     load_config,
@@ -94,25 +95,76 @@ def _window_facts(hwnd: int) -> tuple[bool, str, int]:
     return bool(user32.IsWindowVisible(hwnd)), cls.value, user32.GetWindow(hwnd, GW_OWNER) or 0
 
 
-def _not_a_popup(hwnd: int, file_dialog_hwnd: int | None, importer_open: bool = False) -> bool:
-    """A hidden window cannot block or catch a click (it is checked again once
-    shown); a tooltip or autocomplete list is not a dialog; a popup menu while
-    Details Importer is open is a column heading's menu; and a window the file
-    dialog owns that is not itself a dialog box is one of its own helpers (the
-    autocomplete list opens and closes several of these while a path is typed).
-    Anything else new -- a Candata error box, or the file dialog's own "file not
-    found" message box -- is still an unexpected window."""
-    visible, cls, owner = _window_facts(hwnd)
-    if not visible or cls in NOT_POPUP_CLASSES:
-        return True
-    if importer_open and cls == MENU_CLASS:
-        return True
-    return file_dialog_hwnd is not None and owner == file_dialog_hwnd and cls != DIALOG_CLASS
+def _visible(hwnd: int) -> bool:
+    return _window_facts(hwnd)[0]
 
 
 def _describe(hwnd: int) -> str:
     visible, cls, owner = _window_facts(hwnd)
     return f"hwnd={hwnd:#x} class={cls!r} visible={visible} owner={owner:#x}"
+
+
+class PopupPolicy:
+    """Which of Candata's visible top-level windows may be open during an import.
+
+    Allowed: a window already open when the run started (matched by hwnd, issue
+    #73); a tooltip, autocomplete list or drop shadow; a popup menu while Details
+    Importer is open (a column heading's menu); a non-dialog helper window the file
+    dialog owns (the autocomplete list opens several while a path is typed); and a
+    window with an allowed title while it is the only one with that title. The
+    importer and the file dialog open once per run, so for those `single_use_titles`
+    only the first hwnd seen is allowed: a later, different window reusing the title
+    is not let through. Anything else -- a Candata error box, the file dialog's own
+    "file not found" message box -- is unexpected.
+
+    Hidden windows are left out by the caller's window list, not trusted: one that
+    becomes visible later is judged then, even if it existed at the start.
+    """
+
+    def __init__(
+        self,
+        baseline_hwnds: set[int],
+        allowed_titles: set[str],
+        *,
+        importer_title: str,
+        file_dialog_title: str,
+        single_use_titles: set[str],
+        facts=_window_facts,
+    ):
+        self.baseline_hwnds = baseline_hwnds
+        self.allowed_titles = allowed_titles
+        self.importer_title = importer_title
+        self.file_dialog_title = file_dialog_title
+        self.single_use_titles = single_use_titles
+        self._facts = facts
+        self._first_hwnd: dict[str, int] = {}
+
+    def unexpected(self, current: list[WindowId]) -> list[WindowId]:
+        title_counts = Counter(w.title for w in current)
+        file_dialog = [w.hwnd for w in current if w.title == self.file_dialog_title]
+        file_dialog_hwnd = file_dialog[0] if len(file_dialog) == 1 else None
+        importer_open = title_counts[self.importer_title] > 0
+        return [
+            w
+            for w in current
+            if not self._allowed(w, title_counts, file_dialog_hwnd, importer_open)
+        ]
+
+    def _allowed(self, window, title_counts, file_dialog_hwnd, importer_open) -> bool:
+        if window.hwnd in self.baseline_hwnds:
+            return True
+        visible, cls, owner = self._facts(window.hwnd)
+        if not visible or cls in NOT_POPUP_CLASSES:
+            return True  # hidden since it was listed: judged again once shown
+        if importer_open and cls == MENU_CLASS:
+            return True
+        if file_dialog_hwnd is not None and owner == file_dialog_hwnd and cls != DIALOG_CLASS:
+            return True
+        if window.title not in self.allowed_titles or title_counts[window.title] != 1:
+            return False
+        if window.title in self.single_use_titles:
+            return self._first_hwnd.setdefault(window.title, window.hwnd) == window.hwnd
+        return True
 
 
 class CandataUI:
@@ -141,7 +193,7 @@ class CandataUI:
         found = [
             c.hwnd
             for c in enumerate_windows()
-            if c.pid == self._pid and c.title == title and not c.minimized
+            if c.pid == self._pid and c.title == title and not c.minimized and _visible(c.hwnd)
         ]
         if len(found) > 1:
             raise ImporterError(f"Candata has {len(found)} windows titled {title!r} at once")
@@ -171,7 +223,11 @@ class CandataUI:
         root, hwnd = self.root(self._config[name]["screen"])
         key = (name, hwnd)
         if fresh or key not in self._controls:
-            self._controls[key] = resolve_control(root, name, self._config[name])
+            try:
+                self._controls[key] = resolve_control(root, name, self._config[name])
+            except FieldCheckError as exc:
+                # A stop, reported as FAIL: the action that needed it is not retried.
+                raise ImporterError(f"cannot find {name}: {exc}") from exc
         return self._controls[key]._ctrl
 
     def read(self, name: str, fn):
@@ -309,8 +365,14 @@ def _import_settings(settings: dict, config: dict) -> ImportSettings:
     missing = [key for key in ("skip_top_rows", *DEFAULT_FIELDS) if key not in section]
     if missing:
         raise ConfigError(f"config/settings.toml [import] is missing {', '.join(missing)}")
+    skip = section["skip_top_rows"]
+    if isinstance(skip, bool) or not isinstance(skip, int) or skip < 0:
+        raise ConfigError(
+            f"config/settings.toml [import].skip_top_rows must be a whole number "
+            f"(0 or more), not {skip!r}"
+        )
     return ImportSettings(
-        skip_top_rows=int(section["skip_top_rows"]),
+        skip_top_rows=skip,
         defaults=tuple((field, str(section[field])) for field in DEFAULT_FIELDS),
         column_mapping=tuple(config["meta"]["column_mapping"]),
     )
@@ -369,13 +431,19 @@ def main(argv=None) -> int:
         return [
             WindowId(c.hwnd, c.title)
             for c in enumerate_windows()
-            if c.pid == target.pid and not c.minimized
+            if c.pid == target.pid and not c.minimized and _visible(c.hwnd)
         ]
 
     def screenshot(path: str) -> None:
-        import pyautogui
+        # Never in the way of the stop it illustrates: a screenshot that cannot be
+        # saved is reported, and the run still stops on the popup.
+        try:
+            import pyautogui
 
-        pyautogui.screenshot(path)
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            pyautogui.screenshot(path)
+        except Exception as exc:
+            print(f"Could not save the popup screenshot to {path}: {exc}")
 
     results: list[tuple[str, str]] = []
     unexpected: list[
@@ -387,35 +455,20 @@ def main(argv=None) -> int:
             wait_for_focus(guard, target.pid)
             guard.check_focus()
 
-            # Allowed windows: whatever Candata already has open, matched by hwnd
-            # (issue #73), plus [rpa] expected_windows and the two import dialogs,
-            # allowed by title only while exactly one window has it -- two at once is
-            # itself suspicious and not let through because the title is normally fine.
-            baseline_hwnds = {w.hwnd for w in list_windows()}
-            allowed_titles = set(settings.get("rpa", {}).get("expected_windows", [])) | set(
-                ui.titles.values()
+            policy = PopupPolicy(
+                {w.hwnd for w in list_windows()},
+                set(settings.get("rpa", {}).get("expected_windows", [])) | set(ui.titles.values()),
+                importer_title=ui.titles[IMPORTER],
+                file_dialog_title=ui.titles[FILE_DIALOG],
+                single_use_titles={ui.titles[IMPORTER], ui.titles[FILE_DIALOG]},
             )
 
             def check_popups() -> None:
                 current = list_windows()
-                title_counts = Counter(w.title for w in current)
-                file_dialog = [w.hwnd for w in current if w.title == ui.titles[FILE_DIALOG]]
-                file_dialog_hwnd = file_dialog[0] if len(file_dialog) == 1 else None
-                importer_open = any(w.title == ui.titles[IMPORTER] for w in current)
-
-                def is_expected(window: WindowId) -> bool:
-                    if window.hwnd in baseline_hwnds or _not_a_popup(
-                        window.hwnd, file_dialog_hwnd, importer_open
-                    ):
-                        return True
-                    if window.title in allowed_titles and title_counts[window.title] == 1:
-                        return True
-                    unexpected.append(_describe(window.hwnd))
-                    return False
-
-                screenshots.mkdir(parents=True, exist_ok=True)
+                bad = {w.hwnd for w in policy.unexpected(current)}
+                unexpected.extend(_describe(hwnd) for hwnd in bad)
                 guard.check_for_unknown_windows(
-                    is_expected,
+                    lambda window: window.hwnd not in bad,
                     list_windows=lambda: current,
                     screenshot=screenshot,
                     screenshot_path=str(screenshots / "demo_import_popup.png"),

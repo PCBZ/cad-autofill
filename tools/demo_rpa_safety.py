@@ -41,6 +41,7 @@ screenshots into the issue -- only the PASS/FAIL lines.
 import argparse
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -132,6 +133,21 @@ def _title_is_expected(title: str, expected_titles: list[str]) -> bool:
     return any(t.lower() in title.lower() for t in expected_titles)
 
 
+def _expected_windows(
+    current: list[WindowId], baseline_hwnds: set[int], expected_titles: list[str]
+) -> set[int]:
+    """The hwnds in `current` that are allowed: a window open at the start (by
+    hwnd, issue #73), or one whose title matches `expected_titles` while no other
+    window has that same title -- a second window reusing it is not let through."""
+    counts = Counter(w.title for w in current)
+    return {
+        w.hwnd
+        for w in current
+        if w.hwnd in baseline_hwnds
+        or (_title_is_expected(w.title, expected_titles) and counts[w.title] == 1)
+    }
+
+
 def demo_unknown_window(guard: SafetyGuard, target_pid: int, expected_titles: list[str]) -> None:
     print("\n--- Unknown popup: screenshot and stop ---")
     out_dir = Path("output")
@@ -161,16 +177,18 @@ def demo_unknown_window(guard: SafetyGuard, target_pid: int, expected_titles: li
 
         pyautogui.screenshot(path)
 
-    def is_expected(window: WindowId) -> bool:
-        return window.hwnd in baseline_hwnds or _title_is_expected(window.title, expected_titles)
-
-    try:
+    def check() -> None:
+        current = list_windows()
+        allowed = _expected_windows(current, baseline_hwnds, expected_titles)
         guard.check_for_unknown_windows(
-            is_expected,
-            list_windows=list_windows,
+            lambda window: window.hwnd in allowed,
+            list_windows=lambda: current,
             screenshot=screenshot,
             screenshot_path=screenshot_path,
         )
+
+    try:
+        check()
         record("No unexpected window present", True)
     except StopRun as exc:
         record("No unexpected window present", False, f"unexpected: {exc}")
@@ -183,12 +201,7 @@ def demo_unknown_window(guard: SafetyGuard, target_pid: int, expected_titles: li
         "Then come back here."
     )
     try:
-        guard.check_for_unknown_windows(
-            is_expected,
-            list_windows=list_windows,
-            screenshot=screenshot,
-            screenshot_path=screenshot_path,
-        )
+        check()
         record(
             "Unknown popup is detected and screenshotted", False, "the extra window was not flagged"
         )
