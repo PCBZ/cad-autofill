@@ -440,7 +440,10 @@ def main(argv=None) -> int:
                         "Cancel clicked, Lines unchanged"
                     )
                 else:
-                    outcome = f"PASS: imported {imported} row(s), Lines and Total Amount match"
+                    checked = "Lines" if expected_total is None else "Lines and Total Amount"
+                    outcome = f"PASS: imported {imported} row(s), {checked} match"
+                    if expected_total is None:
+                        outcome += " (no shipment.json: Total Amount not checked)"
                 results.append((FILE_NAME, outcome))
             except ImporterError as exc:
                 results.append((FILE_NAME, f"FAIL: {exc}"))
