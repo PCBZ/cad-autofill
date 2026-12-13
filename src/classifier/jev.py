@@ -1,19 +1,20 @@
 """Jev (TypeSafe AI) through OpenRouter, with the TypeSafe Python SDK.
 
 The SDK's base URL is OpenRouter's (settings.toml `[jev] openrouter_base_url`) and its key
-is OPENROUTER_API_KEY, so there is no TypeSafe account. The model is pinned in `[jev] model`:
-probabilities change between versions, so a new version means retuning the thresholds.
+is the OpenRouter key (src/openrouter.py), so there is no TypeSafe account. The model is
+pinned in `[jev] model`: probabilities change between versions, so a new version means
+retuning the thresholds.
 
 Jev is not a chat model, so it is called here from code, never through CrewAI.
 """
 
-import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 
 from opentelemetry import trace
 from typesafe_sdk import Choice, TypeSafeClient
 
+from src import openrouter
 from src.classifier.base import Answer
 
 # Above about 32,000 bytes of text Jev runs in its long-context mode, which TypeSafe says is
@@ -70,7 +71,7 @@ def open_jev(settings: dict) -> Iterator[JevClassifier]:
     """A JevClassifier for settings.toml `[jev]`; its HTTP client is closed on exit."""
     jev = settings["jev"]
     with TypeSafeClient(
-        api_key=os.environ.get("OPENROUTER_API_KEY"),
+        api_key=openrouter.api_key(settings),
         model=jev["model"],
         base_url=jev["openrouter_base_url"],
     ) as client:

@@ -54,6 +54,15 @@ class ReportTests(unittest.TestCase):
         )
         self.assertEqual(generate_report("s1", shipment), FAILED_REPORT)
 
+    def test_missing_documents_are_named(self):
+        shipment = validated()
+        shipment.missing_documents = ["bl", "emf"]
+        self.assertIn(
+            "\nMissing from this shipment: B/L, EMF. The fields only these documents give are "
+            "blank: fill them in by hand.\n",
+            generate_report("s1", shipment),
+        )
+
     def test_passed_report_is_short(self):
         self.assertEqual(
             generate_report("s1", validated()), "# Validation report: s1\n\nResult: passed\n"

@@ -1,6 +1,11 @@
 # cad-autofill settings. Secrets do not go here: the OpenRouter key is in .env,
 # Gmail credentials are in secrets/. See the design doc (https://github.com/PCBZ/cad-autofill/wiki/Design) for what each part does.
 
+[openrouter]
+# The environment variable that holds the OpenRouter key (set it in .env). The key itself
+# never goes in this file. Used by the extraction crew and by Jev.
+api_key_env = "OPENROUTER_API_KEY"
+
 [models]
 # CrewAI LLM names via LiteLLM: openrouter/<vendor>/<model>
 extraction = "openrouter/anthropic/claude-haiku-5.5"  # B/L, CI, EMF specialists and reconciler

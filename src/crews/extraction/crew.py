@@ -23,6 +23,7 @@ from crewai.llms.base_llm import BaseLLM
 from opentelemetry import trace
 from pydantic import BaseModel
 
+from src import openrouter
 from src.classifier.base import Classifier
 from src.classifier.jev import open_jev
 from src.crews.extraction import guardrails
@@ -149,6 +150,27 @@ def uses_jev(settings: dict) -> bool:
     return identify_by == "jev"
 
 
+def document_type_threshold(settings: dict) -> float:
+    """settings.toml `[jev.thresholds] document_type`: a number above 0 and at most 1.
+
+    Anything else is refused before Jev is called: NaN, for one, would let every answer
+    through, because no probability is ever below it.
+    """
+    threshold = settings["jev"]["thresholds"]["document_type"]
+    number = isinstance(threshold, int | float) and not isinstance(threshold, bool)
+    if not (number and 0 < threshold <= 1):
+        raise ValueError(
+            f"[jev.thresholds] document_type must be a number above 0 and at most 1, not {threshold!r}"
+        )
+    return threshold
+
+
+def check_document_settings(settings: dict) -> None:
+    """Raise ValueError if the settings that tell the PDFs apart are not valid."""
+    if uses_jev(settings):
+        document_type_threshold(settings)
+
+
 def prompt_text(doc: PdfText) -> str:
     """Document text for a prompt: each page's text, then its tables one row per line."""
     parts = []
@@ -233,7 +255,9 @@ def extract_shipment(
     classifier: Classifier | None = None,
 ) -> Shipment:
     by_kind = identify_documents(documents, settings, classifier)
-    model = llm or LLM(model=settings["models"]["extraction"], temperature=0)
+    model = llm or LLM(
+        model=settings["models"]["extraction"], api_key=openrouter.api_key(settings), temperature=0
+    )
     max_retries = settings.get("crews", {}).get("guardrail_max_retries", DEFAULT_MAX_RETRIES)
     crew, tasks = build_crew(by_kind, model, max_retries)
     try:
@@ -249,7 +273,12 @@ def extract_shipment(
     ci = out.get("ci", CIReading())
     ci_lines = out.get("ci_lines", CILines())
     emf = out.get("emf", EMFReading())
-    return build_shipment(bl, ci, ci_lines, emf, out["reconciler"])
+    shipment = build_shipment(bl, ci, ci_lines, emf, out["reconciler"])
+    # Not a validation issue (#68: a missing document does not stop the run), but the
+    # report names it, so a person knows why its fields are blank.
+    shipment.missing_documents = [kind for kind in DOCUMENTS if kind not in by_kind]
+    trace.get_current_span().set_attribute("missing_documents", len(shipment.missing_documents))
+    return shipment
 
 
 def identify_documents(
@@ -259,7 +288,7 @@ def identify_documents(
     `[jev]`), or with the title phrases in documents.toml."""
     if not uses_jev(settings):
         return identify(documents, phrase_kind(document_phrases()), PHRASES_HINT)
-    threshold = settings["jev"]["thresholds"]["document_type"]
+    threshold = document_type_threshold(settings)
     if classifier is not None:
         return identify(documents, jev_kind(classifier, threshold), JEV_HINT)
     with open_jev(settings) as jev:

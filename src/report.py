@@ -50,6 +50,7 @@ def generate_report(name: str, shipment: Shipment) -> str:
         ],
         corrected=[r for r in shipment.review if isinstance(r, ReviewCorrected)],
         corrections_file=CORRECTIONS,
+        missing=[DOCUMENT_NAMES[kind] for kind in shipment.missing_documents],
     )
     # Sections end with a blank line and start with one; keep a single blank line.
     return re.sub(r"\n{3,}", "\n\n", text).rstrip() + "\n"

@@ -104,12 +104,26 @@ def fetch(settings: dict) -> int:
 
 def extract(settings: dict, shipment: Path, *, fresh: bool = False) -> int:
     load_env()
-    model = settings["models"]["extraction"]
-    if model.startswith("openrouter/") and not os.environ.get("OPENROUTER_API_KEY"):
-        print("OPENROUTER_API_KEY is not set (put it in .env; see README).", file=sys.stderr)
-        return EXIT_SETTINGS
     # These import CrewAI, which fill does not need.
-    from src.crews.extraction.crew import make_extractor, make_fingerprint
+    from src import openrouter
+    from src.crews.extraction.crew import (
+        check_document_settings,
+        make_extractor,
+        make_fingerprint,
+        uses_jev,
+    )
+
+    try:
+        check_document_settings(settings)
+    except ValueError as e:
+        print(f"settings.toml: {e}", file=sys.stderr)
+        return EXIT_SETTINGS
+    model = settings["models"]["extraction"]
+    needs_key = model.startswith("openrouter/") or uses_jev(settings)
+    if needs_key and not openrouter.api_key(settings):
+        name = openrouter.api_key_env(settings)
+        print(f"{name} is not set (put it in .env; see README).", file=sys.stderr)
+        return EXIT_SETTINGS
     from src.excel_writer import TemplateError
     from src.flow import OUTCOME_DONE, run_extract
 

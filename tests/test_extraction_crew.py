@@ -23,6 +23,7 @@ SETTINGS = {
     "models": {"extraction": "openrouter/anthropic/claude-haiku-5.5"},
     "crews": {"guardrail_max_retries": 1},
     "validation": {"amount_tolerance": 0.01},
+    "openrouter": {"api_key_env": "OPENROUTER_API_KEY"},
 }
 
 
@@ -468,6 +469,22 @@ class CrewRunTests(unittest.TestCase):
         self.assertEqual(sorted(llm.prompts), ["bl", "ci", "ci_lines", "reconciler"])
         self.assertEqual(shipment.header.bl_number.value, "MAEU123456789")
         self.assertEqual(shipment.header.cargo_control_number.value, "")
+        self.assertEqual(shipment.missing_documents, ["emf"])
+
+    def test_a_full_shipment_misses_no_document(self):
+        self.assertEqual(self.extract(fake_llm()).missing_documents, [])
+
+    def test_the_model_gets_the_key_from_the_named_variable(self):
+        from src.crews.extraction import crew
+
+        settings = {**SETTINGS, "openrouter": {"api_key_env": "CAD_TEST_KEY"}}
+        with (
+            mock.patch.dict(os.environ, {"CAD_TEST_KEY": "test-key"}),
+            mock.patch.object(crew, "LLM", side_effect=RuntimeError("stop here")) as llm,
+            self.assertRaisesRegex(RuntimeError, "stop here"),
+        ):
+            crew.extract_shipment(documents(), settings)
+        self.assertEqual(llm.call_args.kwargs["api_key"], "test-key")
 
     def test_each_specialist_sees_only_its_document(self):
         llm = fake_llm()

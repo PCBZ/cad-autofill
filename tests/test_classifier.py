@@ -19,7 +19,9 @@ JEV = {
     "openrouter_base_url": "https://openrouter.ai/api",
     "thresholds": {"document_type": 0.8},
 }
+OPENROUTER = {"api_key_env": "OPENROUTER_API_KEY"}
 SETTINGS = {
+    "openrouter": OPENROUTER,
     "models": {"extraction": "openrouter/anthropic/claude-haiku-5.5"},
     "documents": {"identify_by": "jev"},
     "jev": JEV,
@@ -110,7 +112,7 @@ class JevClassifierTests(unittest.TestCase):
         with (
             mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}),
             mock.patch.object(jev, "TypeSafeClient") as client,
-            jev.open_jev({"jev": JEV}) as classifier,
+            jev.open_jev({"jev": JEV, "openrouter": OPENROUTER}) as classifier,
         ):
             self.assertIs(classifier.client, client.return_value.__enter__.return_value)
         client.assert_called_once_with(
@@ -213,6 +215,27 @@ class IdentifyBySettingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "identify_by"):
             uses_jev({"documents": {"identify_by": "keywords"}})
 
+    def test_a_threshold_must_be_above_0_and_at_most_1(self):
+        from src.crews.extraction.crew import check_document_settings, document_type_threshold
+
+        def settings(value):
+            return {**SETTINGS, "jev": {**JEV, "thresholds": {"document_type": value}}}
+
+        self.assertEqual(document_type_threshold(settings(1)), 1)
+        for bad in (float("nan"), 0, -0.5, 1.5, "0.8", True):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "document_type"):
+                check_document_settings(settings(bad))
+        check_document_settings({"documents": {"identify_by": "phrases"}})  # no [jev] needed
+
+    def test_a_bad_threshold_stops_before_jev_is_asked(self):
+        from src.crews.extraction.crew import identify_documents
+
+        classifier = mock.Mock()
+        bad = {**SETTINGS, "jev": {**JEV, "thresholds": {"document_type": float("nan")}}}
+        with self.assertRaises(ValueError):
+            identify_documents([], bad, classifier)
+        classifier.document_type.assert_not_called()
+
     def test_the_fingerprint_covers_the_jev_model_and_threshold(self):
         import tempfile
 
@@ -236,6 +259,23 @@ class IdentifyBySettingTests(unittest.TestCase):
         self.assertEqual(settings["documents"]["identify_by"], "jev")
         self.assertEqual(settings["jev"]["model"], "typesafe/jev-1.14")
         self.assertTrue(0 < settings["jev"]["thresholds"]["document_type"] <= 1)
+
+
+class OpenRouterKeyTests(unittest.TestCase):
+    def test_the_key_comes_from_the_named_variable(self):
+        from src import openrouter
+
+        settings = {"openrouter": {"api_key_env": "CAD_TEST_KEY"}}
+        with mock.patch.dict(os.environ, {"CAD_TEST_KEY": "test-key"}):
+            self.assertEqual(openrouter.api_key(settings), "test-key")
+        with mock.patch.dict(os.environ, {"CAD_TEST_KEY": ""}):
+            self.assertIsNone(openrouter.api_key(settings))
+        self.assertEqual(openrouter.api_key_env(settings), "CAD_TEST_KEY")
+
+    def test_settings_toml_names_the_variable_in_env_example(self):
+        with (HERE.parent / "config" / "settings.toml").open("rb") as f:
+            name = tomllib.load(f)["openrouter"]["api_key_env"]
+        self.assertIn(f"{name}=", (HERE.parent / ".env.example").read_text())
 
 
 if __name__ == "__main__":
