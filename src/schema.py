@@ -143,6 +143,9 @@ class Shipment(Strict):
     lines: list[Line] = []
     validation: Validation | None = None
     review: list[ReviewRecord] = []
+    # Document types the shipment came without (#18). Named in the report; not a
+    # validation issue, since a missing document does not stop the run (#68).
+    missing_documents: list[Literal["bl", "ci", "emf"]] = []
 
 
 class Correction(Strict):

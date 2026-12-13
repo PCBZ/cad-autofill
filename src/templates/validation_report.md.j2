@@ -20,6 +20,10 @@ Value used now: {{ issue.used.value | cell }} (from {{ issue.used.source }})
 # Validation report: {{ name }}
 
 Result: {{ "passed" if passed else "FAILED, %d open issue(s)" % open_issues | length }}
+{% if missing %}
+
+Missing from this shipment: {{ missing | join(", ") }}. The fields only these documents give are blank: fill them in by hand.
+{% endif %}
 {% if open_issues %}
 
 ## Open issues

@@ -23,6 +23,7 @@ SETTINGS = {
     "models": {"extraction": "openrouter/anthropic/claude-haiku-5.5"},
     "crews": {"guardrail_max_retries": 1},
     "validation": {"amount_tolerance": 0.01},
+    "openrouter": {"api_key_env": "OPENROUTER_API_KEY", "base_url": "https://openrouter.ai/api"},
 }
 
 
@@ -151,58 +152,58 @@ def fake_llm(**overrides) -> "FakeLLM":
 
 @unittest.skipUnless(HAVE_CREWAI, "needs requirements-extract.txt")
 class IdentifyTests(unittest.TestCase):
-    def phrases(self):
-        from src.crews.extraction.crew import document_phrases
+    def kind_of(self):
+        from src.crews.extraction.crew import document_phrases, phrase_kind
 
-        return document_phrases()
+        return phrase_kind(document_phrases())
 
     def test_each_pdf_gets_its_type(self):
-        from src.crews.extraction.crew import identify
+        from src.crews.extraction.crew import PHRASES_HINT, identify
 
-        by_kind = identify(documents(), self.phrases())
+        by_kind = identify(documents(), self.kind_of(), PHRASES_HINT)
         self.assertEqual(
             {k: Path(d.path).name for k, d in by_kind.items()},
             {"bl": "a.pdf", "ci": "b.pdf", "emf": "c.pdf"},
         )
 
     def test_two_invoices_stop(self):
-        from src.crews.extraction.crew import identify
+        from src.crews.extraction.crew import PHRASES_HINT, identify
         from src.flow import ExtractionError
 
         docs = documents()
         docs[2] = pdf("c.pdf", "COMMERCIAL INVOICE\nInvoice No: INV-2")
         with self.assertRaisesRegex(ExtractionError, r"commercial invoice: b\.pdf, c\.pdf"):
-            identify(docs, self.phrases())
+            identify(docs, self.kind_of(), PHRASES_HINT)
 
     def test_unknown_document_stops(self):
-        from src.crews.extraction.crew import identify
+        from src.crews.extraction.crew import PHRASES_HINT, identify
         from src.flow import ExtractionError
 
         docs = documents()
         docs[0] = pdf("a.pdf", "Packing list")
         with self.assertRaisesRegex(ExtractionError, r"cannot tell what a\.pdf is"):
-            identify(docs, self.phrases())
+            identify(docs, self.kind_of(), PHRASES_HINT)
 
     def test_a_missing_document_type_is_just_absent(self):
-        from src.crews.extraction.crew import identify
+        from src.crews.extraction.crew import PHRASES_HINT, identify
 
-        by_kind = identify(documents()[:2], self.phrases())  # bl, ci; no emf
+        by_kind = identify(documents()[:2], self.kind_of(), PHRASES_HINT)  # bl, ci; no emf
         self.assertEqual(
             {k: Path(d.path).name for k, d in by_kind.items()}, {"bl": "a.pdf", "ci": "b.pdf"}
         )
 
     def test_only_one_document_type_is_enough(self):
-        from src.crews.extraction.crew import identify
+        from src.crews.extraction.crew import PHRASES_HINT, identify
 
-        by_kind = identify(documents()[:1], self.phrases())  # bl only
+        by_kind = identify(documents()[:1], self.kind_of(), PHRASES_HINT)  # bl only
         self.assertEqual({k: Path(d.path).name for k, d in by_kind.items()}, {"bl": "a.pdf"})
 
     def test_no_identifiable_document_stops(self):
-        from src.crews.extraction.crew import identify
+        from src.crews.extraction.crew import PHRASES_HINT, identify
         from src.flow import ExtractionError
 
         with self.assertRaisesRegex(ExtractionError, "none of the PDFs could be told apart"):
-            identify([], self.phrases())
+            identify([], self.kind_of(), PHRASES_HINT)
 
 
 @unittest.skipUnless(HAVE_CREWAI, "needs requirements-extract.txt")
@@ -468,6 +469,35 @@ class CrewRunTests(unittest.TestCase):
         self.assertEqual(sorted(llm.prompts), ["bl", "ci", "ci_lines", "reconciler"])
         self.assertEqual(shipment.header.bl_number.value, "MAEU123456789")
         self.assertEqual(shipment.header.cargo_control_number.value, "")
+        self.assertEqual(shipment.missing_documents, ["emf"])
+
+    def test_a_full_shipment_misses_no_document(self):
+        self.assertEqual(self.extract(fake_llm()).missing_documents, [])
+
+    def test_the_model_gets_the_key_from_the_named_variable(self):
+        from src.crews.extraction import crew
+
+        settings = {
+            **SETTINGS,
+            "openrouter": {"api_key_env": "CAD_TEST_KEY", "base_url": "https://proxy.test/api/"},
+        }
+        with (
+            mock.patch.dict(os.environ, {"CAD_TEST_KEY": "test-key"}),
+            mock.patch.object(crew, "LLM", side_effect=RuntimeError("stop here")) as llm,
+            self.assertRaisesRegex(RuntimeError, "stop here"),
+        ):
+            crew.extract_shipment(documents(), settings)
+        self.assertEqual(llm.call_args.kwargs["api_key"], "test-key")
+        # the same [openrouter] base_url Jev uses, at the OpenAI-compatible /v1 root
+        self.assertEqual(llm.call_args.kwargs["base_url"], "https://proxy.test/api/v1")
+
+    def test_a_model_outside_openrouter_gets_no_openrouter_address_or_key(self):
+        from src.crews.extraction import crew
+
+        settings = {**SETTINGS, "models": {"extraction": "ollama/llama3"}}
+        with mock.patch.object(crew, "LLM") as llm:
+            crew.make_llm(settings)
+        llm.assert_called_once_with(model="ollama/llama3", temperature=0)
 
     def test_each_specialist_sees_only_its_document(self):
         llm = fake_llm()

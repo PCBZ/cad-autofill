@@ -1,11 +1,12 @@
 """The extraction crew: B/L, CI and EMF specialists in parallel, then a reconciler.
 
-    documents -> which PDF is which (code) -> bl, ci, ci_lines, emf tasks (async)
+    documents -> which PDF is which (Jev, or title phrases) -> bl, ci, ci_lines, emf tasks (async)
               -> reconciler (bl, ci, emf) -> build_shipment (code) -> Shipment
 
 Agent and task text is in config/agents.yaml and config/tasks.yaml next to this file (the
-CrewAI convention). Settings are TOML: the title phrases that tell the PDFs apart are in
-config/documents.toml, and the model is [models] extraction in settings.toml.
+CrewAI convention). Settings are TOML: which PDF is which is decided by Jev (#18) or by
+the title phrases in config/documents.toml, as settings.toml `[documents] identify_by`
+says, and the model is [models] extraction.
 `make_extractor(settings)` gives the function ShipmentFlow calls in its extract step.
 
 The crew sees the document text only. It has no tools, no memory and no delegation.
@@ -22,6 +23,9 @@ from crewai.llms.base_llm import BaseLLM
 from opentelemetry import trace
 from pydantic import BaseModel
 
+from src import openrouter
+from src.classifier.base import Classifier
+from src.classifier.jev import open_jev
 from src.crews.extraction import guardrails
 from src.crews.extraction.outputs import (
     SHARED_FIELDS,
@@ -67,17 +71,24 @@ def document_phrases() -> dict[str, list[str]]:
 
 # --- which PDF is which ---------------------------------------------------------------
 
+# What a PDF is: "bl", "ci" or "emf"; "other" for a document the crew does not read (it is
+# left out); None when it cannot be told.
+KindOf = Callable[[PdfText], str | None]
+PHRASES_HINT = "add the title to src/crews/extraction/config/documents.toml"
+JEV_HINT = "Jev was not sure enough; see [jev.thresholds] document_type in settings.toml"
 
-def identify(documents: list[PdfText], phrases: dict[str, list[str]]) -> dict[str, PdfText]:
-    """Map bl/ci/emf to a PDF by the title phrases on its first page (documents.toml).
+
+def identify(documents: list[PdfText], kind_of: KindOf, hint: str) -> dict[str, PdfText]:
+    """Map bl/ci/emf to a PDF, by what kind_of says each PDF is.
 
     A shipment does not need all three: a type with no matching PDF is simply absent
     from the result, and the fields only it gives are left blank downstream. At least
-    one type must still be identifiable, and no type may match more than one PDF.
+    one type must still be identifiable, and no type may match more than one PDF. A PDF
+    that is something else ("other") is left out, and counted on the extract span.
     """
-    kind_of = {Path(doc.path).name: _kind_of(doc, phrases) for doc in documents}
-    unknown = [name for name, kind in kind_of.items() if kind is None]
-    found = {kind: [name for name, k in kind_of.items() if k == kind] for kind in DOCUMENTS}
+    kind_of_name = {Path(doc.path).name: kind_of(doc) for doc in documents}
+    unknown = [name for name, kind in kind_of_name.items() if kind is None]
+    found = {kind: [name for name, k in kind_of_name.items() if k == kind] for kind in DOCUMENTS}
     problems = [f"cannot tell what {name} is" for name in unknown] + [
         f"{DOCUMENT_NAMES[kind]}: {', '.join(names)}"
         for kind, names in found.items()
@@ -87,28 +98,77 @@ def identify(documents: list[PdfText], phrases: dict[str, list[str]]) -> dict[st
         raise ExtractionError(
             "cannot tell which PDF is the B/L, the commercial invoice and the eManifest ("
             + "; ".join(problems)
-            + "); a person needs to check, or add the title to "
-            + "src/crews/extraction/config/documents.toml"
+            + f"); a person needs to check, or {hint}"
         )
+    trace.get_current_span().set_attribute(
+        "other_documents", sum(kind == "other" for kind in kind_of_name.values())
+    )
     by_kind = {
-        kind_of[Path(doc.path).name]: doc for doc in documents if kind_of[Path(doc.path).name]
+        kind: doc for doc in documents if (kind := kind_of_name[Path(doc.path).name]) in DOCUMENTS
     }
     if not by_kind:
         raise ExtractionError(
             "none of the PDFs could be told apart as a B/L, commercial invoice or eManifest; "
-            "a person needs to check, or add the title to "
-            "src/crews/extraction/config/documents.toml"
+            f"a person needs to check, or {hint}"
         )
     return by_kind
 
 
-def _kind_of(doc: PdfText, phrases: dict[str, list[str]]) -> str | None:
-    """The type whose title phrases occur most on page 1; None if no phrase or a tie."""
-    first_page = doc.pages[0].text.casefold()
-    scores = {k: sum(first_page.count(p.casefold()) for p in phrases[k]) for k in DOCUMENTS}
-    best = max(scores.values())
-    kinds = [kind for kind, score in scores.items() if score == best]
-    return kinds[0] if best > 0 and len(kinds) == 1 else None
+def phrase_kind(phrases: dict[str, list[str]]) -> KindOf:
+    """kind_of by the title phrases on page 1 (documents.toml): the type with the most
+    matches; None if no phrase matches or two types tie. Never "other"."""
+
+    def kind_of(doc: PdfText) -> str | None:
+        first_page = doc.pages[0].text.casefold()
+        scores = {k: sum(first_page.count(p.casefold()) for p in phrases[k]) for k in DOCUMENTS}
+        best = max(scores.values())
+        kinds = [kind for kind, score in scores.items() if score == best]
+        return kinds[0] if best > 0 and len(kinds) == 1 else None
+
+    return kind_of
+
+
+def jev_kind(classifier: Classifier, threshold: float) -> KindOf:
+    """kind_of by asking the classifier about page 1: its label when the label's
+    probability reaches threshold, else None (a person checks)."""
+
+    def kind_of(doc: PdfText) -> str | None:
+        answer = classifier.document_type(doc.pages[0].text)
+        if answer is None or answer.probability < threshold:
+            return None
+        return answer.label
+
+    return kind_of
+
+
+def uses_jev(settings: dict) -> bool:
+    """settings.toml `[documents] identify_by`: "jev", or "phrases" (the default) for the
+    title phrases in documents.toml, with no model call."""
+    identify_by = settings.get("documents", {}).get("identify_by", "phrases")
+    if identify_by not in ("jev", "phrases"):
+        raise ValueError(f'[documents] identify_by must be "jev" or "phrases", not {identify_by!r}')
+    return identify_by == "jev"
+
+
+def document_type_threshold(settings: dict) -> float:
+    """settings.toml `[jev.thresholds] document_type`: a number above 0 and at most 1.
+
+    Anything else is refused before Jev is called: NaN, for one, would let every answer
+    through, because no probability is ever below it.
+    """
+    threshold = settings["jev"]["thresholds"]["document_type"]
+    number = isinstance(threshold, int | float) and not isinstance(threshold, bool)
+    if not (number and 0 < threshold <= 1):
+        raise ValueError(
+            f"[jev.thresholds] document_type must be a number above 0 and at most 1, not {threshold!r}"
+        )
+    return threshold
+
+
+def check_document_settings(settings: dict) -> None:
+    """Raise ValueError if the settings that tell the PDFs apart are not valid."""
+    if uses_jev(settings):
+        document_type_threshold(settings)
 
 
 def prompt_text(doc: PdfText) -> str:
@@ -187,11 +247,29 @@ def build_crew(
     return crew, tasks
 
 
+def make_llm(settings: dict) -> LLM:
+    """The crew's model from settings.toml `[models] extraction`. An openrouter/ model is sent
+    to `[openrouter] base_url` with the OpenRouter key, the same address and key Jev uses."""
+    name = settings["models"]["extraction"]
+    if not openrouter.uses_openrouter(name):
+        return LLM(model=name, temperature=0)
+    return LLM(
+        model=name,
+        base_url=openrouter.chat_base_url(settings),
+        api_key=openrouter.api_key(settings),
+        temperature=0,
+    )
+
+
 def extract_shipment(
-    documents: list[PdfText], settings: dict, *, llm: BaseLLM | None = None
+    documents: list[PdfText],
+    settings: dict,
+    *,
+    llm: BaseLLM | None = None,
+    classifier: Classifier | None = None,
 ) -> Shipment:
-    by_kind = identify(documents, document_phrases())
-    model = llm or LLM(model=settings["models"]["extraction"], temperature=0)
+    by_kind = identify_documents(documents, settings, classifier)
+    model = llm or make_llm(settings)
     max_retries = settings.get("crews", {}).get("guardrail_max_retries", DEFAULT_MAX_RETRIES)
     crew, tasks = build_crew(by_kind, model, max_retries)
     try:
@@ -207,7 +285,26 @@ def extract_shipment(
     ci = out.get("ci", CIReading())
     ci_lines = out.get("ci_lines", CILines())
     emf = out.get("emf", EMFReading())
-    return build_shipment(bl, ci, ci_lines, emf, out["reconciler"])
+    shipment = build_shipment(bl, ci, ci_lines, emf, out["reconciler"])
+    # Not a validation issue (#68: a missing document does not stop the run), but the
+    # report names it, so a person knows why its fields are blank.
+    shipment.missing_documents = [kind for kind in DOCUMENTS if kind not in by_kind]
+    trace.get_current_span().set_attribute("missing_documents", len(shipment.missing_documents))
+    return shipment
+
+
+def identify_documents(
+    documents: list[PdfText], settings: dict, classifier: Classifier | None = None
+) -> dict[str, PdfText]:
+    """identify() the way settings.toml says: with Jev (classifier, or one opened from
+    `[models] jev`), or with the title phrases in documents.toml."""
+    if not uses_jev(settings):
+        return identify(documents, phrase_kind(document_phrases()), PHRASES_HINT)
+    threshold = document_type_threshold(settings)
+    if classifier is not None:
+        return identify(documents, jev_kind(classifier, threshold), JEV_HINT)
+    with open_jev(settings) as jev:
+        return identify(documents, jev_kind(jev, threshold), JEV_HINT)
 
 
 def make_extractor(settings: dict) -> Callable[[list[PdfText]], Shipment]:
@@ -217,8 +314,11 @@ def make_extractor(settings: dict) -> Callable[[list[PdfText]], Shipment]:
 
 def make_fingerprint(settings: dict) -> Callable[[list[PdfText]], str]:
     """The extract fingerprint ShipmentFlow checks before calling the extractor (#50): the PDFs,
-    the prompt files in config/ and the model."""
+    the prompt files in config/ and the model, plus the Jev model and threshold when Jev
+    tells the PDFs apart (they decide which PDF each specialist reads)."""
     model = settings["models"]["extraction"]
+    if uses_jev(settings):
+        model += f" + {settings['models']['jev']} >= {document_type_threshold(settings)}"
     return lambda documents: extract_fingerprint(
         [Path(d.path) for d in documents], CONFIG_DIR, model
     )

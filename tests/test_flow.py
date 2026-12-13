@@ -31,6 +31,7 @@ SETTINGS = {
     "validation": {"amount_tolerance": 0.01},
     "models": {"extraction": "openrouter/anthropic/claude-haiku-5.5"},
     "crews": {"guardrail_max_retries": 1},
+    "openrouter": {"api_key_env": "OPENROUTER_API_KEY", "base_url": "https://openrouter.ai/api"},
 }
 EMAIL = {
     "message_id": "18c2f0a9d3e4b5c6",
@@ -583,6 +584,33 @@ class MainExtractTests(unittest.TestCase):
         code, _, err = self.run_main(key_missing=True)
         self.assertEqual(code, 1)
         self.assertIn("OPENROUTER_API_KEY", err)
+
+    def test_the_key_is_read_from_the_variable_settings_name(self):
+        self.settings = {**self.settings, "openrouter": {"api_key_env": "CAD_TEST_KEY"}}
+        code, _, err = self.run_main()  # OPENROUTER_API_KEY is set, CAD_TEST_KEY is not
+        self.assertEqual(code, 1)
+        self.assertIn("CAD_TEST_KEY is not set", err)
+
+    def test_jev_needs_the_key_too(self):
+        self.settings = {
+            **self.settings,
+            "models": {"extraction": "local/model"},
+            "documents": {"identify_by": "jev"},
+            "jev": {"thresholds": {"document_type": 0.8}},
+        }
+        code, _, err = self.run_main(key_missing=True)
+        self.assertEqual(code, 1)
+        self.assertIn("OPENROUTER_API_KEY is not set", err)
+
+    def test_a_bad_document_type_threshold_exits_1(self):
+        self.settings = {
+            **self.settings,
+            "documents": {"identify_by": "jev"},
+            "jev": {"thresholds": {"document_type": float("nan")}},
+        }
+        code, _, err = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("[jev.thresholds] document_type", err)
 
     def test_scanned_pdf_exits_4(self):
         source = pymupdf.open()

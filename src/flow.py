@@ -10,7 +10,9 @@
 Only extraction needs a model, so it is the one step passed in from outside
 (`extractor`): the extraction crew (src/crews/extraction) in main.py, a fake in tests. The other
 steps are code; the review files and corrections are src/review.py (#36), the import
-file is src/excel_writer.py (#11). classify is a stub until #18 and #19.
+file is src/excel_writer.py (#11). classify is a stub until #19 (HS check, unit
+mapping). Jev's document types (#18) are decided inside the extractor, before the crew
+runs, since they pick which PDF each specialist reads.
 
 The Flow state is not persisted: a stopped run resumes from output/<shipment>/shipment.json.
 """
@@ -259,7 +261,7 @@ class ShipmentFlow(Flow[ShipmentState]):
     @listen("passed")
     def classify(self) -> None:
         with self.trace.step("classify") as span:
-            span.set_attribute("skipped", "Jev classification is milestone M2 (issues #18, #19)")
+            span.set_attribute("skipped", "Jev HS check and unit mapping are issue #19")
 
     @listen(classify)
     def write_excel(self) -> None:
