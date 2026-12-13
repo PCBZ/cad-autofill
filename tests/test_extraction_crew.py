@@ -23,7 +23,7 @@ SETTINGS = {
     "models": {"extraction": "openrouter/anthropic/claude-haiku-5.5"},
     "crews": {"guardrail_max_retries": 1},
     "validation": {"amount_tolerance": 0.01},
-    "openrouter": {"api_key_env": "OPENROUTER_API_KEY"},
+    "openrouter": {"api_key_env": "OPENROUTER_API_KEY", "base_url": "https://openrouter.ai/api"},
 }
 
 
@@ -477,7 +477,10 @@ class CrewRunTests(unittest.TestCase):
     def test_the_model_gets_the_key_from_the_named_variable(self):
         from src.crews.extraction import crew
 
-        settings = {**SETTINGS, "openrouter": {"api_key_env": "CAD_TEST_KEY"}}
+        settings = {
+            **SETTINGS,
+            "openrouter": {"api_key_env": "CAD_TEST_KEY", "base_url": "https://proxy.test/api/"},
+        }
         with (
             mock.patch.dict(os.environ, {"CAD_TEST_KEY": "test-key"}),
             mock.patch.object(crew, "LLM", side_effect=RuntimeError("stop here")) as llm,
@@ -485,6 +488,16 @@ class CrewRunTests(unittest.TestCase):
         ):
             crew.extract_shipment(documents(), settings)
         self.assertEqual(llm.call_args.kwargs["api_key"], "test-key")
+        # the same [openrouter] base_url Jev uses, at the OpenAI-compatible /v1 root
+        self.assertEqual(llm.call_args.kwargs["base_url"], "https://proxy.test/api/v1")
+
+    def test_a_model_outside_openrouter_gets_no_openrouter_address_or_key(self):
+        from src.crews.extraction import crew
+
+        settings = {**SETTINGS, "models": {"extraction": "ollama/llama3"}}
+        with mock.patch.object(crew, "LLM") as llm:
+            crew.make_llm(settings)
+        llm.assert_called_once_with(model="ollama/llama3", temperature=0)
 
     def test_each_specialist_sees_only_its_document(self):
         llm = fake_llm()

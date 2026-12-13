@@ -14,15 +14,12 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 
 HAVE_EXTRACT = all(importlib.util.find_spec(m) for m in ("crewai", "typesafe_sdk"))
-JEV = {
-    "model": "typesafe/jev-1.14",
-    "openrouter_base_url": "https://openrouter.ai/api",
-    "thresholds": {"document_type": 0.8},
-}
-OPENROUTER = {"api_key_env": "OPENROUTER_API_KEY"}
+JEV = {"thresholds": {"document_type": 0.8}}
+OPENROUTER = {"api_key_env": "OPENROUTER_API_KEY", "base_url": "https://openrouter.ai/api"}
+MODELS = {"extraction": "openrouter/anthropic/claude-haiku-5.5", "jev": "typesafe/jev-1.14"}
 SETTINGS = {
     "openrouter": OPENROUTER,
-    "models": {"extraction": "openrouter/anthropic/claude-haiku-5.5"},
+    "models": MODELS,
     "documents": {"identify_by": "jev"},
     "jev": JEV,
 }
@@ -112,7 +109,7 @@ class JevClassifierTests(unittest.TestCase):
         with (
             mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}),
             mock.patch.object(jev, "TypeSafeClient") as client,
-            jev.open_jev({"jev": JEV, "openrouter": OPENROUTER}) as classifier,
+            jev.open_jev({"models": MODELS, "openrouter": OPENROUTER}) as classifier,
         ):
             self.assertIs(classifier.client, client.return_value.__enter__.return_value)
         client.assert_called_once_with(
@@ -248,7 +245,7 @@ class IdentifyBySettingTests(unittest.TestCase):
             docs = [PdfText(path=str(pdf), pages=[], scanned=False)]
             key = make_fingerprint(SETTINGS)(docs)
             phrases = {**SETTINGS, "documents": {"identify_by": "phrases"}}
-            other_model = {**SETTINGS, "jev": {**JEV, "model": "typesafe/jev-1.13"}}
+            other_model = {**SETTINGS, "models": {**MODELS, "jev": "typesafe/jev-1.13"}}
             other_threshold = {**SETTINGS, "jev": {**JEV, "thresholds": {"document_type": 0.9}}}
             for settings in (phrases, other_model, other_threshold):
                 self.assertNotEqual(make_fingerprint(settings)(docs), key)
@@ -257,7 +254,7 @@ class IdentifyBySettingTests(unittest.TestCase):
         with (HERE.parent / "config" / "settings.toml").open("rb") as f:
             settings = tomllib.load(f)
         self.assertEqual(settings["documents"]["identify_by"], "jev")
-        self.assertEqual(settings["jev"]["model"], "typesafe/jev-1.14")
+        self.assertEqual(settings["models"]["jev"], "typesafe/jev-1.14")
         self.assertTrue(0 < settings["jev"]["thresholds"]["document_type"] <= 1)
 
 
@@ -271,6 +268,22 @@ class OpenRouterKeyTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"CAD_TEST_KEY": ""}):
             self.assertIsNone(openrouter.api_key(settings))
         self.assertEqual(openrouter.api_key_env(settings), "CAD_TEST_KEY")
+
+    def test_one_base_url_in_the_form_each_client_wants(self):
+        from src import openrouter
+
+        settings = {"openrouter": {"base_url": "https://openrouter.ai/api/"}}
+        self.assertEqual(openrouter.base_url(settings), "https://openrouter.ai/api")
+        self.assertEqual(openrouter.chat_base_url(settings), "https://openrouter.ai/api/v1")
+        self.assertTrue(openrouter.uses_openrouter("openrouter/anthropic/claude-haiku-5.5"))
+        self.assertFalse(openrouter.uses_openrouter("ollama/llama3"))
+
+    def test_settings_toml_keeps_the_connection_in_openrouter_and_models_in_models(self):
+        with (HERE.parent / "config" / "settings.toml").open("rb") as f:
+            settings = tomllib.load(f)
+        self.assertEqual(settings["openrouter"]["base_url"], "https://openrouter.ai/api")
+        self.assertEqual(set(settings["models"]), {"extraction", "jev"})
+        self.assertEqual(set(settings["jev"]), {"thresholds"})
 
     def test_settings_toml_names_the_variable_in_env_example(self):
         with (HERE.parent / "config" / "settings.toml").open("rb") as f:

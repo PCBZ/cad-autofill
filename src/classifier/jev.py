@@ -1,9 +1,9 @@
 """Jev (TypeSafe AI) through OpenRouter, with the TypeSafe Python SDK.
 
-The SDK's base URL is OpenRouter's (settings.toml `[jev] openrouter_base_url`) and its key
-is the OpenRouter key (src/openrouter.py), so there is no TypeSafe account. The model is
-pinned in `[jev] model`: probabilities change between versions, so a new version means
-retuning the thresholds.
+The SDK's base URL and key are OpenRouter's (settings.toml `[openrouter]`, read through
+src/openrouter.py), so there is no TypeSafe account. The model is pinned in
+`[models] jev`: probabilities change between versions, so a new version means retuning
+the thresholds in `[jev.thresholds]`.
 
 Jev is not a chat model, so it is called here from code, never through CrewAI.
 """
@@ -68,11 +68,10 @@ class JevClassifier:
 
 @contextmanager
 def open_jev(settings: dict) -> Iterator[JevClassifier]:
-    """A JevClassifier for settings.toml `[jev]`; its HTTP client is closed on exit."""
-    jev = settings["jev"]
+    """A JevClassifier for settings.toml `[models] jev`; its HTTP client is closed on exit."""
     with TypeSafeClient(
         api_key=openrouter.api_key(settings),
-        model=jev["model"],
-        base_url=jev["openrouter_base_url"],
+        model=settings["models"]["jev"],
+        base_url=openrouter.base_url(settings),
     ) as client:
         yield JevClassifier(client)

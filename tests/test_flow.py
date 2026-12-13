@@ -31,7 +31,7 @@ SETTINGS = {
     "validation": {"amount_tolerance": 0.01},
     "models": {"extraction": "openrouter/anthropic/claude-haiku-5.5"},
     "crews": {"guardrail_max_retries": 1},
-    "openrouter": {"api_key_env": "OPENROUTER_API_KEY"},
+    "openrouter": {"api_key_env": "OPENROUTER_API_KEY", "base_url": "https://openrouter.ai/api"},
 }
 EMAIL = {
     "message_id": "18c2f0a9d3e4b5c6",

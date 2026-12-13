@@ -247,6 +247,20 @@ def build_crew(
     return crew, tasks
 
 
+def make_llm(settings: dict) -> LLM:
+    """The crew's model from settings.toml `[models] extraction`. An openrouter/ model is sent
+    to `[openrouter] base_url` with the OpenRouter key, the same address and key Jev uses."""
+    name = settings["models"]["extraction"]
+    if not openrouter.uses_openrouter(name):
+        return LLM(model=name, temperature=0)
+    return LLM(
+        model=name,
+        base_url=openrouter.chat_base_url(settings),
+        api_key=openrouter.api_key(settings),
+        temperature=0,
+    )
+
+
 def extract_shipment(
     documents: list[PdfText],
     settings: dict,
@@ -255,9 +269,7 @@ def extract_shipment(
     classifier: Classifier | None = None,
 ) -> Shipment:
     by_kind = identify_documents(documents, settings, classifier)
-    model = llm or LLM(
-        model=settings["models"]["extraction"], api_key=openrouter.api_key(settings), temperature=0
-    )
+    model = llm or make_llm(settings)
     max_retries = settings.get("crews", {}).get("guardrail_max_retries", DEFAULT_MAX_RETRIES)
     crew, tasks = build_crew(by_kind, model, max_retries)
     try:
@@ -285,7 +297,7 @@ def identify_documents(
     documents: list[PdfText], settings: dict, classifier: Classifier | None = None
 ) -> dict[str, PdfText]:
     """identify() the way settings.toml says: with Jev (classifier, or one opened from
-    `[jev]`), or with the title phrases in documents.toml."""
+    `[models] jev`), or with the title phrases in documents.toml."""
     if not uses_jev(settings):
         return identify(documents, phrase_kind(document_phrases()), PHRASES_HINT)
     threshold = document_type_threshold(settings)
@@ -306,8 +318,7 @@ def make_fingerprint(settings: dict) -> Callable[[list[PdfText]], str]:
     tells the PDFs apart (they decide which PDF each specialist reads)."""
     model = settings["models"]["extraction"]
     if uses_jev(settings):
-        jev = settings["jev"]
-        model += f" + {jev['model']} >= {jev['thresholds']['document_type']}"
+        model += f" + {settings['models']['jev']} >= {document_type_threshold(settings)}"
     return lambda documents: extract_fingerprint(
         [Path(d.path) for d in documents], CONFIG_DIR, model
     )

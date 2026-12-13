@@ -2,13 +2,19 @@
 # Gmail credentials are in secrets/. See the design doc (https://github.com/PCBZ/cad-autofill/wiki/Design) for what each part does.
 
 [openrouter]
+# How every model below is reached; used by the extraction crew and by Jev.
 # The environment variable that holds the OpenRouter key (set it in .env). The key itself
-# never goes in this file. Used by the extraction crew and by Jev.
+# never goes in this file.
 api_key_env = "OPENROUTER_API_KEY"
+# The API root. Jev's SDK adds /v1/systemone; the crew's model is sent to <base_url>/v1.
+base_url = "https://openrouter.ai/api"
 
 [models]
-# CrewAI LLM names via LiteLLM: openrouter/<vendor>/<model>
+# CrewAI model name: openrouter/<vendor>/<model>
 extraction = "openrouter/anthropic/claude-haiku-5.5"  # B/L, CI, EMF specialists and reconciler
+# Jev (OpenRouter System One API), pinned: probabilities change between versions, so a new
+# version means retuning [jev.thresholds] on the samples. Do not use ~typesafe/jev-latest.
+jev = "typesafe/jev-1.14"
 
 [crews]
 guardrail_max_retries = 3
@@ -20,12 +26,6 @@ guardrail_max_retries = 3
 #   "phrases" counts the title phrases in src/crews/extraction/config/documents.toml
 #             (no model call)
 identify_by = "jev"
-
-[jev]
-# Pinned: probabilities change between versions, so a new version means
-# retuning the thresholds on the samples. Do not use ~typesafe/jev-latest.
-model = "typesafe/jev-1.14"
-openrouter_base_url = "https://openrouter.ai/api"  # OpenRouter System One API (TypeSafe SDK base URL)
 
 [jev.thresholds]  # below threshold: leave blank and flag; tune on samples
 document_type = 0.80

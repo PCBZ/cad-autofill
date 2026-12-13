@@ -119,7 +119,7 @@ def extract(settings: dict, shipment: Path, *, fresh: bool = False) -> int:
         print(f"settings.toml: {e}", file=sys.stderr)
         return EXIT_SETTINGS
     model = settings["models"]["extraction"]
-    needs_key = model.startswith("openrouter/") or uses_jev(settings)
+    needs_key = openrouter.uses_openrouter(model) or uses_jev(settings)
     if needs_key and not openrouter.api_key(settings):
         name = openrouter.api_key_env(settings)
         print(f"{name} is not set (put it in .env; see README).", file=sys.stderr)
