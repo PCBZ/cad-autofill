@@ -11,7 +11,11 @@
 
 [meta]
 schema_version = 1
-status = "draft"  # "confirmed" once a tools/demo_import.py dry run passes
+# Confirmed 2026-12-11: a tools/demo_import.py --stop-before-ok run passed on the
+# real machine (every control up to the preview used, columns set by their heading
+# menus, 36-row preview, Cancel). OK and the Lines/Total checks after it have not
+# run on the real machine yet.
+status = "confirmed"
 backend = "uia"
 # The two dialogs are owned by Candata's main window: UIA does not list them as
 # top-level windows, so demo_import.py finds them by title among Candata's own
