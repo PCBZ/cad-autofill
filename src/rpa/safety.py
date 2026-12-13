@@ -29,7 +29,16 @@ only inside the real default callbacks).
 import threading
 import time
 from collections.abc import Callable, Iterable
-from typing import Self
+from typing import NamedTuple, Self
+
+
+class WindowId(NamedTuple):
+    """A window's identity and (for display) its title. hwnd is what makes two
+    windows distinguishable even when they share a title -- a title alone cannot
+    tell a legitimate window from an impostor reusing its name (issue #73)."""
+
+    hwnd: int
+    title: str
 
 
 class StopRun(RuntimeError):
@@ -169,9 +178,9 @@ class SafetyGuard:
 
     def check_for_unknown_windows(
         self,
-        is_expected: Callable[[str], bool],
+        is_expected: Callable[[WindowId], bool],
         *,
-        list_titles: Callable[[], Iterable[str | None]],
+        list_windows: Callable[[], Iterable[WindowId]],
         screenshot: Callable[[str], None],
         screenshot_path: str,
     ) -> None:
@@ -179,23 +188,31 @@ class SafetyGuard:
 
         A window neither Candata nor one the caller is waiting for (an error
         dialog, a Windows Update prompt, a crash report, an untitled modal) means
-        something unplanned happened. A blank or missing title is passed to
-        `is_expected` as `""` rather than skipped, since an untitled popup is
-        exactly the kind of surprise this check exists to catch; a caller that
-        does expect blank titles must say so explicitly. Never clicks "OK" or
-        otherwise dismisses the window itself: `screenshot` is called with
-        `screenshot_path` before the run stops, so a person can see what
-        appeared.
+        something unplanned happened. `is_expected` sees each window's hwnd
+        together with its title (as a `WindowId`), not the title alone: a title
+        can be reused by an impostor window, but its hwnd cannot, so a caller
+        that recognizes "expected" windows by hwnd (a baseline snapshot taken
+        before the run, Candata's own known main window, ...) is not fooled by a
+        second, unrelated window that happens to share one of those titles. A
+        blank or missing title is passed through as `""` rather than skipped,
+        since an untitled popup is exactly the kind of surprise this check
+        exists to catch; a caller that does expect blank titles must say so
+        explicitly. Never clicks "OK" or otherwise dismisses the window itself:
+        `screenshot` is called with `screenshot_path` before the run stops, so a
+        person can see what appeared.
 
-        `list_titles` should list only Candata's own top-level windows, not the
+        `list_windows` should list only Candata's own top-level windows, not the
         whole desktop: an unrelated app (Outlook, a browser) must not stop the
         run just for being open.
         """
         self.check()
-        for title in list_titles():
-            if not is_expected(title or ""):
+        for window in list_windows():
+            if not is_expected(window):
                 screenshot(screenshot_path)
-                self.stop(f"unexpected window {title!r}; screenshot saved to {screenshot_path}")
+                self.stop(
+                    f"unexpected window {window.title!r} (hwnd={window.hwnd:#x}); "
+                    f"screenshot saved to {screenshot_path}"
+                )
                 self.check()
 
 

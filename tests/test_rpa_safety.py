@@ -9,6 +9,7 @@ from src.rpa.safety import (
     PreRunNotConfirmed,
     SafetyGuard,
     StopRun,
+    WindowId,
     acquire_single_instance_lock,
     confirm_before_run,
     release_single_instance_lock,
@@ -169,8 +170,8 @@ class UnknownWindowTests(unittest.TestCase):
     def test_only_expected_windows_is_silent(self):
         g, _ = guard()
         g.check_for_unknown_windows(
-            lambda title: title in {"Candata", ""},
-            list_titles=lambda: ["Candata", ""],
+            lambda window: window.title in {"Candata", ""},
+            list_windows=lambda: [WindowId(0x1, "Candata"), WindowId(0x2, "")],
             screenshot=lambda path: (_ for _ in ()).throw(AssertionError("should not screenshot")),
             screenshot_path="unused.png",
         )  # does not raise
@@ -180,39 +181,65 @@ class UnknownWindowTests(unittest.TestCase):
         shots = []
         with self.assertRaises(StopRun) as ctx:
             g.check_for_unknown_windows(
-                lambda title: title == "Candata",
-                list_titles=lambda: ["Candata", "Windows Update"],
+                lambda window: window.title == "Candata",
+                list_windows=lambda: [WindowId(0x1, "Candata"), WindowId(0x2, "Windows Update")],
                 screenshot=shots.append,
                 screenshot_path="popup.png",
             )
         self.assertEqual(shots, ["popup.png"])
         self.assertIn("Windows Update", str(ctx.exception))
+        self.assertIn("0x2", str(ctx.exception))
         self.assertTrue(g.stopped)
 
-    def test_a_blank_or_missing_title_is_unexpected_by_default(self):
+    def test_a_blank_title_is_unexpected_by_default(self):
         # An untitled modal is exactly the kind of surprise this check exists to
-        # catch, so a blank/missing title must not be let through unconditionally.
-        for titles in (["", "Candata"], [None, "Candata"]):
-            with self.subTest(titles=titles):
-                g, _ = guard()
-                shots = []
-                with self.assertRaises(StopRun):
-                    g.check_for_unknown_windows(
-                        lambda title: title == "Candata",
-                        list_titles=lambda titles=titles: titles,
-                        screenshot=shots.append,
-                        screenshot_path="popup.png",
-                    )
-                self.assertEqual(shots, ["popup.png"])
+        # catch, so a blank title must not be let through unconditionally.
+        g, _ = guard()
+        shots = []
+        with self.assertRaises(StopRun):
+            g.check_for_unknown_windows(
+                lambda window: window.title == "Candata",
+                list_windows=lambda: [WindowId(0x1, ""), WindowId(0x2, "Candata")],
+                screenshot=shots.append,
+                screenshot_path="popup.png",
+            )
+        self.assertEqual(shots, ["popup.png"])
 
     def test_a_blank_title_can_be_explicitly_allowed(self):
         g, _ = guard()
         g.check_for_unknown_windows(
-            lambda title: title in {"", "Candata"},
-            list_titles=lambda: ["", "Candata"],
+            lambda window: window.title in {"", "Candata"},
+            list_windows=lambda: [WindowId(0x1, ""), WindowId(0x2, "Candata")],
             screenshot=lambda path: (_ for _ in ()).throw(AssertionError("should not screenshot")),
             screenshot_path="unused.png",
         )  # does not raise
+
+    def test_a_window_expected_by_hwnd_passes_even_though_another_shares_its_title(self):
+        # issue #73: a title alone cannot tell a baseline window from an
+        # impostor that reuses its title; hwnd can.
+        g, _ = guard()
+        g.check_for_unknown_windows(
+            lambda window: window.hwnd == 0x1,
+            list_windows=lambda: [WindowId(0x1, "Candata")],
+            screenshot=lambda path: (_ for _ in ()).throw(AssertionError("should not screenshot")),
+            screenshot_path="unused.png",
+        )  # does not raise
+
+    def test_a_second_window_reusing_an_expected_title_is_still_unexpected(self):
+        # The real, known-by-hwnd window is silent; a second window that merely
+        # shares its title, but not its hwnd, is not let through.
+        g, _ = guard()
+        shots = []
+        with self.assertRaises(StopRun) as ctx:
+            g.check_for_unknown_windows(
+                lambda window: window.hwnd == 0x1,
+                list_windows=lambda: [WindowId(0x1, "Candata"), WindowId(0x2, "Candata")],
+                screenshot=shots.append,
+                screenshot_path="popup.png",
+            )
+        self.assertEqual(shots, ["popup.png"])
+        self.assertIn("0x2", str(ctx.exception))
+        self.assertTrue(g.stopped)
 
 
 class PreRunConfirmationTests(unittest.TestCase):
