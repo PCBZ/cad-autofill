@@ -80,6 +80,17 @@ class ShipmentTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             Shipment.model_validate(data)
 
+    def test_nonfinite_line_numbers_rejected(self):
+        # JSON 1e400 parses as infinity, which no xlsx writer can store.
+        for field in ("quantity", "unit_price", "amount"):
+            data = json.loads(SHIPMENT_JSON)
+            data["lines"][0][field] = float("inf")
+            with self.subTest(field=field), self.assertRaises(ValidationError):
+                Shipment.model_validate(data)
+        data = json.loads(SHIPMENT_JSON)
+        data["lines"][0]["quantity"] = 1.5
+        Shipment.model_validate(data)
+
     def test_misspelled_header_field_rejected(self):
         data = json.loads(SHIPMENT_JSON)
         data["header"]["bl_numbr"] = {"value": "X", "source": "bl"}

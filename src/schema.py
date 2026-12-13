@@ -86,10 +86,12 @@ class Line(Strict):
     description: str
     hs_code: str
     country_of_origin: str
-    quantity: float
+    # Finite only: an extracted 1e400 is infinity, which no workbook writer can store.
+    # Rejected here so extraction's own retry sees it, not the xlsx writer.
+    quantity: float = Field(allow_inf_nan=False)
     unit: str
-    unit_price: float
-    amount: float
+    unit_price: float = Field(allow_inf_nan=False)
+    amount: float = Field(allow_inf_nan=False)
 
 
 class ValidationIssue(Strict):
