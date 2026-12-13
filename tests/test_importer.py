@@ -59,6 +59,8 @@ class FakeCandata:
         self.progress_polls = progress_polls
         self.progress_left = 0
         self.acted_while_busy: list[str] = []
+        self.menu_column: int | None = None  # the column whose heading menu is open
+        self.menu_options = {"Ignore", *MAPPING, "HS Code", "Country Of Origin"}
 
     def preview(self) -> int:
         if not self.text["file_name"] or self.progress_left:
@@ -108,6 +110,20 @@ class FakeCandata:
         def read_text(control):
             return self.override_text.get(control, self.text.get(control, ""))
 
+        def open_column_menu(column):
+            if self.progress_left:
+                self.acted_while_busy.append(f"column {column}")
+            self.clicks.append(f"column {column}")
+            self.menu_column = column
+            self.windows.add("column_menu")
+
+        def choose_column(option):
+            self.clicks.append(option)
+            if option not in self.menu_options:
+                raise RuntimeError(f"no {option!r} in the menu")
+            self.mapping[self.menu_column] = option
+            self.windows.discard("column_menu")
+
         return ImportActions(
             window_open=self.window_open,
             is_enabled=lambda control: self.enabled.get(control, True),
@@ -117,6 +133,8 @@ class FakeCandata:
             read_text=read_text,
             column_mapping=lambda: list(self.mapping),
             preview_rows=self.preview,
+            open_column_menu=open_column_menu,
+            choose_column=choose_column,
         )
 
 
@@ -190,10 +208,50 @@ class ImportLinesTests(unittest.TestCase):
         with self.assertRaisesRegex(ImporterError, "changed from 0 to 2"):
             self.run_import(candata, actions=actions, stop_before_ok=True)
 
-    def test_wrong_mapping_in_a_rehearsal_says_to_click_cancel(self):
+    def test_ignored_columns_are_set_one_by_one_before_the_preview_check(self):
         candata = FakeCandata(mapping=["Ignore"] * 5)
-        with self.assertRaisesRegex(ImporterError, "Nothing was imported: click Cancel$"):
-            self.run_import(candata, stop_before_ok=True)
+        self.assertEqual(self.run_import(candata, stop_before_ok=True), 2)
+        self.assertEqual(candata.mapping, list(MAPPING))
+        picks = candata.clicks[candata.clicks.index("column 0") : -1]
+        expected = []
+        for column, option in enumerate(MAPPING):
+            expected += [f"column {column}", option]
+        self.assertEqual(picks, expected)
+
+    def test_columns_already_right_are_not_touched(self):
+        candata = FakeCandata(mapping=[MAPPING[0], "Ignore", *MAPPING[2:]])
+        self.run_import(candata, stop_before_ok=True)
+        self.assertEqual([c for c in candata.clicks if c.startswith("column")], ["column 1"])
+
+    def test_a_column_that_does_not_take_its_option_stops_before_the_preview_check(self):
+        candata = FakeCandata(mapping=["Ignore"] * 5)
+        actions = candata.actions()
+        real_choose = actions.choose_column
+
+        def choose(option):
+            real_choose(option)
+            if option == "Quantity":
+                candata.mapping[3] = "Ignore"  # Candata refused it
+
+        actions.choose_column = choose
+        with self.assertRaisesRegex(ImporterError, "after setting them.*click Cancel$"):
+            self.run_import(candata, actions=actions)
+        self.assertNotIn(OK_BUTTON, candata.clicks)
+
+    def test_a_menu_that_never_opens_times_out_before_choosing(self):
+        candata = FakeCandata(mapping=["Ignore"] * 5)
+        actions = candata.actions()
+        actions.open_column_menu = lambda column: None
+        with self.assertRaises(StopRun):
+            self.run_import(candata, actions=actions, dialog_wait_seconds=0.05)
+        self.assertNotIn(MAPPING[0], candata.clicks)
+        self.assertNotIn(OK_BUTTON, candata.clicks)
+
+    def test_a_file_with_the_wrong_number_of_columns_stops_before_any_menu(self):
+        candata = FakeCandata(mapping=["Ignore"] * 4)
+        with self.assertRaisesRegex(ImporterError, "shows 4 column"):
+            self.run_import(candata)
+        self.assertFalse(any(c.startswith("column") for c in candata.clicks))
 
     def test_missing_xlsx_stops_before_any_click(self):
         candata = FakeCandata()
@@ -227,12 +285,6 @@ class ImportLinesTests(unittest.TestCase):
         candata = FakeCandata()
         candata.override_text["default_vfd"] = "1"
         with self.assertRaisesRegex(ImporterError, "default_vfd shows '1'"):
-            self.run_import(candata)
-        self.assertNotIn(OK_BUTTON, candata.clicks)
-
-    def test_wrong_column_mapping_stops_before_ok(self):
-        candata = FakeCandata(mapping=["Ignore"] * 5)
-        with self.assertRaisesRegex(ImporterError, "Nothing was imported: set the columns"):
             self.run_import(candata)
         self.assertNotIn(OK_BUTTON, candata.clicks)
 

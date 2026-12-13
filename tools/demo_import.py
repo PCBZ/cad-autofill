@@ -47,6 +47,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.rpa.importer import (
+    COLUMN_MENU,
     FILE_DIALOG,
     IMPORTER,
     PROGRESS,
@@ -78,6 +79,8 @@ DEFAULT_FIELDS = ("default_vfd", "default_tariff_treatment", "default_country_of
 # (an unowned window that takes no input): never a dialog to answer.
 NOT_POPUP_CLASSES = {"tooltips_class32", "Auto-Suggest Dropdown", "SysShadow"}
 DIALOG_CLASS = "#32770"  # every Windows message box and dialog box
+# A Windows popup menu: what a preview column heading in Details Importer opens.
+MENU_CLASS = "#32768"
 GW_OWNER = 4
 
 
@@ -91,15 +94,18 @@ def _window_facts(hwnd: int) -> tuple[bool, str, int]:
     return bool(user32.IsWindowVisible(hwnd)), cls.value, user32.GetWindow(hwnd, GW_OWNER) or 0
 
 
-def _not_a_popup(hwnd: int, file_dialog_hwnd: int | None) -> bool:
+def _not_a_popup(hwnd: int, file_dialog_hwnd: int | None, importer_open: bool = False) -> bool:
     """A hidden window cannot block or catch a click (it is checked again once
-    shown); a tooltip or autocomplete list is not a dialog; and a window the file
+    shown); a tooltip or autocomplete list is not a dialog; a popup menu while
+    Details Importer is open is a column heading's menu; and a window the file
     dialog owns that is not itself a dialog box is one of its own helpers (the
     autocomplete list opens and closes several of these while a path is typed).
     Anything else new -- a Candata error box, or the file dialog's own "file not
     found" message box -- is still an unexpected window."""
     visible, cls, owner = _window_facts(hwnd)
     if not visible or cls in NOT_POPUP_CLASSES:
+        return True
+    if importer_open and cls == MENU_CLASS:
         return True
     return file_dialog_hwnd is not None and owner == file_dialog_hwnd and cls != DIALOG_CLASS
 
@@ -129,6 +135,8 @@ class CandataUI:
         self._controls: dict[tuple[str, int], PywinautoView] = {}
 
     def hwnd(self, window: str) -> int | None:
+        if window == COLUMN_MENU:
+            return self.menu_hwnd()
         title = self.titles[window]
         found = [
             c.hwnd
@@ -137,6 +145,16 @@ class CandataUI:
         ]
         if len(found) > 1:
             raise ImporterError(f"Candata has {len(found)} windows titled {title!r} at once")
+        return found[0] if found else None
+
+    def menu_hwnd(self) -> int | None:
+        found = [
+            c.hwnd
+            for c in enumerate_windows()
+            if c.pid == self._pid and _window_facts(c.hwnd)[:2] == (True, MENU_CLASS)
+        ]
+        if len(found) > 1:
+            raise ImporterError(f"Candata has {len(found)} menus open at once")
         return found[0] if found else None
 
     def root(self, screen: str) -> tuple[PywinautoView, int]:
@@ -188,6 +206,28 @@ def _actions(ui: CandataUI) -> ImportActions:
         root, _ = ui.root(IMPORTER)
         return sum(1 for v in walk(root) if v.control_type == "ListItem")
 
+    def open_column_menu(column: int) -> None:
+        root, _ = ui.root(IMPORTER)
+        headings = [v for v in walk(root) if v.control_type == "HeaderItem"]
+        if headings and headings[0].name == "":
+            headings = headings[1:]  # the row-number column
+        if column >= len(headings):
+            raise ImporterError(f"the preview has no column {column + 1}")
+        headings[column]._ctrl.click_input()
+
+    def choose_column(option: str) -> None:
+        hwnd = ui.menu_hwnd()
+        if hwnd is None:
+            raise ImporterError("the column menu closed before an option was chosen")
+        menu = PywinautoView(ui._desktop.window(handle=hwnd).wrapper_object())
+        items = [v for v in walk(menu) if v.control_type == "MenuItem" and v.name == option]
+        if len(items) != 1:
+            raise ImporterError(
+                f"the column menu has {len(items)} option(s) named {option!r}: "
+                "close it by hand, then click Cancel"
+            )
+        items[0]._ctrl.click_input()
+
     return ImportActions(
         window_open=lambda window: ui.hwnd(window) is not None,
         is_enabled=lambda name: ui.read(name, lambda c: c.is_enabled()),
@@ -197,6 +237,8 @@ def _actions(ui: CandataUI) -> ImportActions:
         read_text=lambda name: ui.read(name, _text),
         column_mapping=column_mapping,
         preview_rows=preview_rows,
+        open_column_menu=open_column_menu,
+        choose_column=choose_column,
     )
 
 
@@ -359,9 +401,12 @@ def main(argv=None) -> int:
                 title_counts = Counter(w.title for w in current)
                 file_dialog = [w.hwnd for w in current if w.title == ui.titles[FILE_DIALOG]]
                 file_dialog_hwnd = file_dialog[0] if len(file_dialog) == 1 else None
+                importer_open = any(w.title == ui.titles[IMPORTER] for w in current)
 
                 def is_expected(window: WindowId) -> bool:
-                    if window.hwnd in baseline_hwnds or _not_a_popup(window.hwnd, file_dialog_hwnd):
+                    if window.hwnd in baseline_hwnds or _not_a_popup(
+                        window.hwnd, file_dialog_hwnd, importer_open
+                    ):
                         return True
                     if window.title in allowed_titles and title_counts[window.title] == 1:
                         return True

@@ -6,8 +6,9 @@
     Windows "Select input file" dialog -> type the xlsx's absolute path, read it back,
     Open -> the importer's File Name must show that same path -> type Skip Rows Top
     and the default VFD / tariff treatment / country of origin, reading each back ->
-    the five column mappings must already be right (Candata only sometimes remembers
-    them; this never sets them) -> the preview must show exactly the expected rows ->
+    each column heading that does not already show its mapping is clicked and its
+    option chosen from the menu that opens, one column at a time, then all five are
+    read back -> the preview must show exactly the expected rows ->
     OK -> the CCI's Lines count must change to the expected count, and its Total
     Amount (if given) must match.
 
@@ -41,6 +42,7 @@ from src.rpa.safety import SafetyGuard
 IMPORTER = "importer"
 FILE_DIALOG = "file_dialog"
 PROGRESS = "progress"  # Candata's "Progress Information" box
+COLUMN_MENU = "column_menu"  # the menu a preview column heading opens
 
 # Controls, by their name in config/import_controls.toml.
 IMPORT_BUTTON = "import_button"
@@ -70,6 +72,9 @@ class ImportActions:
     `read_text` reads an Edit's value or a Text's caption. `column_mapping` returns
     the importer preview's column headings, left to right, without the row-number
     column; `preview_rows` returns how many rows the preview shows.
+    `open_column_menu(i)` clicks the heading of preview column `i` (0-based, not
+    counting the row-number column), which opens `COLUMN_MENU`; `choose_column`
+    clicks the option of that name in it.
     """
 
     window_open: Callable[[str], bool]
@@ -80,11 +85,13 @@ class ImportActions:
     read_text: Callable[[str], str]
     column_mapping: Callable[[], list[str]]
     preview_rows: Callable[[], int]
+    open_column_menu: Callable[[int], None]
+    choose_column: Callable[[str], None]
 
 
 @dataclass(frozen=True)
 class ImportSettings:
-    """What to type into the importer, and the column mapping it must already show.
+    """What to type into the importer, and the column mapping to set.
 
     `defaults` are (control name, value) pairs, typed in order -- e.g. the default
     VFD, tariff treatment and country of origin (config/settings.toml `[import]`).
@@ -207,16 +214,33 @@ def import_lines(
     for control, value in settings.defaults:
         type_into(control, value)
 
+    wanted = list(settings.column_mapping)
     mapping = act(actions.column_mapping)
-    if mapping != list(settings.column_mapping):
-        then = (
-            "click Cancel"
-            if stop_before_ok
-            else "set the columns by hand and finish this import yourself, or click Cancel and rerun"
-        )
+    if len(mapping) != len(wanted):
         raise ImporterError(
-            f"the importer's columns are {mapping}, not {list(settings.column_mapping)}. "
-            f"Nothing was imported: {then}"
+            f"the importer shows {len(mapping)} column(s) {mapping}, expected {len(wanted)} "
+            f"for {wanted}: is this the right file? Nothing was imported: click Cancel"
+        )
+    for column, option in enumerate(wanted):
+        if mapping[column] == option:
+            continue
+        act(lambda column=column: actions.open_column_menu(column))
+        wait_for(
+            lambda: actions.window_open(COLUMN_MENU),
+            f"the menu of column {column + 1}",
+            dialog_wait_seconds,
+        )
+        act(lambda option=option: actions.choose_column(option))
+        wait_for(
+            lambda: not actions.window_open(COLUMN_MENU),
+            f"the menu of column {column + 1} to close",
+            dialog_wait_seconds,
+        )
+    mapping = act(actions.column_mapping)
+    if mapping != wanted:
+        raise ImporterError(
+            f"the importer's columns are {mapping} after setting them, not {wanted}. "
+            "Nothing was imported: click Cancel"
         )
 
     # `wait_until` only accepts a truthy result: wrap counts in a 1-tuple so a
