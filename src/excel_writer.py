@@ -69,16 +69,13 @@ class Meta(Strict):
 
 
 class Template(Strict):
+    """A heading may repeat (Candata's own template has two columns both headed the
+    English goods description, both meant to hold the same value): headings are
+    written as literal text for a person to read, not used to look a column up, so
+    nothing here depends on them being unique."""
+
     meta: Meta
     column: list[Column] = Field(min_length=1)
-
-    @model_validator(mode="after")
-    def _unique_headings(self) -> "Template":
-        headings = [c.heading for c in self.column]
-        repeated = sorted({h for h in headings if headings.count(h) > 1})
-        if repeated:
-            raise ValueError(f"headings used twice: {', '.join(repeated)}")
-        return self
 
 
 def load_template(path: Path | None = None) -> Template:

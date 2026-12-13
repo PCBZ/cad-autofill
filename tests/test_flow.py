@@ -132,7 +132,7 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(sheet.max_row, 3)  # headings and the two lines
         self.assertIn("done: ", state.messages[0])
         self.assertIn("(2 invoice lines)", state.messages[0])
-        self.assertIn("still a draft", state.messages[1])
+        self.assertEqual(len(state.messages), 1)  # the repo template is confirmed, no warning
 
     def test_failed_validation_stops_for_a_person(self):
         from src.flow import OUTCOME_NEEDS_REVIEW

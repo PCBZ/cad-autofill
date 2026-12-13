@@ -48,21 +48,29 @@ class TemplateTests(unittest.TestCase):
         self.path.write_text(text)
         return excel_writer.load_template(self.path)
 
-    def test_the_repo_template_loads_and_covers_every_line_field(self):
+    def test_the_repo_template_is_confirmed_and_matches_candatas_five_columns(self):
         template = excel_writer.load_template()
-        self.assertEqual(template.meta.status, "draft")
+        self.assertEqual(template.meta.status, "confirmed")
         self.assertEqual(
-            sorted(c.field for c in template.column),
-            sorted(excel_writer.Line.model_fields),
+            [(c.heading, c.field) for c in template.column],
+            [
+                ("英文产品名称", "description"),
+                ("英文产品名称", "description"),
+                ("HS Code", "hs_code"),
+                ("数量", "quantity"),
+                ("总金额", "amount"),
+            ],
         )
 
     def test_unknown_field_is_an_error(self):
         with self.assertRaisesRegex(excel_writer.TemplateError, "'tariff' is not a Line field"):
             self.load(TEMPLATE_TOML.replace('"hs_code"', '"tariff"'))
 
-    def test_repeated_heading_is_an_error(self):
-        with self.assertRaisesRegex(excel_writer.TemplateError, "headings used twice: HS"):
-            self.load(TEMPLATE_TOML.replace('"No"', '"HS"'))
+    def test_repeated_heading_is_allowed(self):
+        # Candata's own template has two columns both headed the English goods
+        # description; a heading is written as literal text, never looked up by.
+        template = self.load(TEMPLATE_TOML.replace('"No"', '"HS"'))
+        self.assertEqual([c.heading for c in template.column], ["HS", "HS", "Value"])
 
     def test_text_fields_cannot_be_numbers_and_decimals_cannot_be_integers(self):
         with self.assertRaisesRegex(
@@ -146,6 +154,21 @@ class WriteTests(unittest.TestCase):
     def test_no_lines_writes_only_the_headings(self):
         self.assertEqual(excel_writer.write_lines([], self.path, self.template), 0)
         self.assertEqual(openpyxl.load_workbook(self.path)["Lines"].max_row, 1)
+
+    def test_a_repeated_heading_writes_the_same_field_into_both_columns(self):
+        dup_path = self.path.parent.parent / "dup.toml"
+        dup_path.write_text(
+            TEMPLATE_TOML.replace(
+                'heading = "No"\nfield = "line_no"\ntype = "integer"',
+                'heading = "HS"\nfield = "hs_code"\ntype = "text"',
+            )
+        )
+        template = excel_writer.load_template(dup_path)
+        lines = Shipment.model_validate(make_shipment()).lines
+        excel_writer.write_lines(lines, self.path, template)
+        rows = list(openpyxl.load_workbook(self.path)["Lines"].iter_rows(values_only=True))
+        self.assertEqual(rows[0], ("HS", "HS", "Value"))
+        self.assertEqual(rows[1][0], rows[1][1])
 
 
 if __name__ == "__main__":
