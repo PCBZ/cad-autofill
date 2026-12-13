@@ -6,8 +6,8 @@
 # This is a setting read by our code, not a CrewAI prompt, so it is TOML like the other
 # settings; agents.yaml and tasks.yaml next to it are YAML because CrewAI expects that.
 #
-# A stopgap until Jev identifies document types (issue #18). Add the titles your clients'
-# documents use.
+# Used only when settings.toml `[documents] identify_by = "phrases"`; by default Jev tells
+# the PDFs apart (issue #18). Add the titles your clients' documents use.
 
 [bl]
 phrases = ["bill of lading", "sea waybill", "air waybill", "waybill", "b/l no"]

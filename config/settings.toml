@@ -8,6 +8,14 @@ extraction = "openrouter/anthropic/claude-haiku-5.5"  # B/L, CI, EMF specialists
 [crews]
 guardrail_max_retries = 3
 
+[documents]
+# How extract tells which PDF is the B/L, the invoice and the eManifest:
+#   "jev"     asks Jev about each PDF's first page (one small request per PDF, #18);
+#             below [jev.thresholds] document_type the run stops for a person
+#   "phrases" counts the title phrases in src/crews/extraction/config/documents.toml
+#             (no model call)
+identify_by = "jev"
+
 [jev]
 # Pinned: probabilities change between versions, so a new version means
 # retuning the thresholds on the samples. Do not use ~typesafe/jev-latest.

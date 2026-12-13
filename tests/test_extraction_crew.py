@@ -151,58 +151,58 @@ def fake_llm(**overrides) -> "FakeLLM":
 
 @unittest.skipUnless(HAVE_CREWAI, "needs requirements-extract.txt")
 class IdentifyTests(unittest.TestCase):
-    def phrases(self):
-        from src.crews.extraction.crew import document_phrases
+    def kind_of(self):
+        from src.crews.extraction.crew import document_phrases, phrase_kind
 
-        return document_phrases()
+        return phrase_kind(document_phrases())
 
     def test_each_pdf_gets_its_type(self):
-        from src.crews.extraction.crew import identify
+        from src.crews.extraction.crew import PHRASES_HINT, identify
 
-        by_kind = identify(documents(), self.phrases())
+        by_kind = identify(documents(), self.kind_of(), PHRASES_HINT)
         self.assertEqual(
             {k: Path(d.path).name for k, d in by_kind.items()},
             {"bl": "a.pdf", "ci": "b.pdf", "emf": "c.pdf"},
         )
 
     def test_two_invoices_stop(self):
-        from src.crews.extraction.crew import identify
+        from src.crews.extraction.crew import PHRASES_HINT, identify
         from src.flow import ExtractionError
 
         docs = documents()
         docs[2] = pdf("c.pdf", "COMMERCIAL INVOICE\nInvoice No: INV-2")
         with self.assertRaisesRegex(ExtractionError, r"commercial invoice: b\.pdf, c\.pdf"):
-            identify(docs, self.phrases())
+            identify(docs, self.kind_of(), PHRASES_HINT)
 
     def test_unknown_document_stops(self):
-        from src.crews.extraction.crew import identify
+        from src.crews.extraction.crew import PHRASES_HINT, identify
         from src.flow import ExtractionError
 
         docs = documents()
         docs[0] = pdf("a.pdf", "Packing list")
         with self.assertRaisesRegex(ExtractionError, r"cannot tell what a\.pdf is"):
-            identify(docs, self.phrases())
+            identify(docs, self.kind_of(), PHRASES_HINT)
 
     def test_a_missing_document_type_is_just_absent(self):
-        from src.crews.extraction.crew import identify
+        from src.crews.extraction.crew import PHRASES_HINT, identify
 
-        by_kind = identify(documents()[:2], self.phrases())  # bl, ci; no emf
+        by_kind = identify(documents()[:2], self.kind_of(), PHRASES_HINT)  # bl, ci; no emf
         self.assertEqual(
             {k: Path(d.path).name for k, d in by_kind.items()}, {"bl": "a.pdf", "ci": "b.pdf"}
         )
 
     def test_only_one_document_type_is_enough(self):
-        from src.crews.extraction.crew import identify
+        from src.crews.extraction.crew import PHRASES_HINT, identify
 
-        by_kind = identify(documents()[:1], self.phrases())  # bl only
+        by_kind = identify(documents()[:1], self.kind_of(), PHRASES_HINT)  # bl only
         self.assertEqual({k: Path(d.path).name for k, d in by_kind.items()}, {"bl": "a.pdf"})
 
     def test_no_identifiable_document_stops(self):
-        from src.crews.extraction.crew import identify
+        from src.crews.extraction.crew import PHRASES_HINT, identify
         from src.flow import ExtractionError
 
         with self.assertRaisesRegex(ExtractionError, "none of the PDFs could be told apart"):
-            identify([], self.phrases())
+            identify([], self.kind_of(), PHRASES_HINT)
 
 
 @unittest.skipUnless(HAVE_CREWAI, "needs requirements-extract.txt")
