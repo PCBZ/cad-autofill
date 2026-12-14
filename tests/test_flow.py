@@ -444,6 +444,21 @@ class FlowTests(unittest.TestCase):
         self.assertEqual((classify["hs_match"], classify["hs_mismatch"]), (1, 1))
         self.assertNotIn("7318", (self.output_dir / "trace.jsonl").read_text())
 
+    def test_when_every_line_matches_nothing_is_flagged(self):
+        from src.flow import OUTCOME_DONE
+        from src.schema import HsCheck
+
+        def hs_checker(lines):
+            return [HsCheck(line_no=line.line_no, outcome="match") for line in lines]
+
+        self.add_pdfs()
+        state = self.run_with_hs_checker(hs_checker)
+        self.assertEqual(state.outcome, OUTCOME_DONE)
+        self.assertFalse([m for m in state.messages if m.startswith("HS check")])
+        classify = {s["name"]: s for s in self.spans()}["classify"]["attributes"]
+        self.assertEqual(classify["hs_match"], 2)
+        self.assertNotIn("hs_mismatch", classify)
+
     def test_without_a_tariff_table_the_check_is_skipped(self):
         from src.flow import OUTCOME_DONE
         from src.tariff import TariffError
