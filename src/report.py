@@ -51,9 +51,44 @@ def generate_report(name: str, shipment: Shipment) -> str:
         corrected=[r for r in shipment.review if isinstance(r, ReviewCorrected)],
         corrections_file=CORRECTIONS,
         missing=[DOCUMENT_NAMES[kind] for kind in shipment.missing_documents],
+        hs_checked=len(shipment.hs_checks),
+        hs_matched=sum(c.outcome == "match" for c in shipment.hs_checks),
+        hs_flagged=_hs_flagged(shipment),
     )
     # Sections end with a blank line and start with one; keep a single blank line.
     return re.sub(r"\n{3,}", "\n\n", text).rstrip() + "\n"
+
+
+HS_RESULTS = {
+    "mismatch": "does not fit the tariff text",
+    "cannot_tell": "description too vague to tell",
+    "not_checked": "Jev not sure enough",
+    "code_too_short": "fewer than 6 digits",
+    "not_in_tariff": "first 6 digits not in the Customs Tariff",
+}
+
+
+def _hs_flagged(shipment: Shipment) -> list[dict]:
+    """The lines the HS check flags (#19), with the code as printed on the invoice."""
+    codes = {line.line_no: line.hs_code for line in shipment.lines}
+    rows = []
+    for check in shipment.hs_checks:
+        if check.outcome == "match":
+            continue
+        result = HS_RESULTS[check.outcome]
+        if check.outcome == "not_checked" and check.probability is None:
+            result = "Jev gave no answer"
+        elif check.probability is not None:
+            result += f" ({check.probability:.2f})"
+        rows.append(
+            {
+                "line_no": check.line_no,
+                "hs_code": codes.get(check.line_no),
+                "subheading": check.subheading,
+                "result": result,
+            }
+        )
+    return rows
 
 
 def _issue(issue: ValidationIssue, shipment: Shipment) -> dict:

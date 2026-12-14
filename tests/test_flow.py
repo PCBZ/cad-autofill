@@ -409,6 +409,65 @@ class FlowTests(unittest.TestCase):
         self.assertNotIn("INV-2026", text)
         self.assertNotIn("Shenzhen", text)
 
+    def run_with_hs_checker(self, hs_checker):
+        from src.flow import run_extract
+
+        return run_extract(
+            SETTINGS,
+            self.shipment_dir,
+            self.output_dir,
+            extractor=FakeExtractor(make_shipment()),
+            hs_checker=hs_checker,
+        )
+
+    def test_the_hs_check_flags_lines_in_the_report_and_goes_on(self):
+        from src.flow import OUTCOME_DONE
+        from src.schema import HsCheck
+
+        def hs_checker(lines):
+            self.assertEqual([line.hs_code for line in lines], ["7318.15", "7318.16"])
+            return [
+                HsCheck(line_no=1, outcome="match", subheading="7318.15", probability=0.9),
+                HsCheck(line_no=2, outcome="mismatch", subheading="7318.16", probability=0.85),
+            ]
+
+        self.add_pdfs()
+        state = self.run_with_hs_checker(hs_checker)
+        self.assertEqual(state.outcome, OUTCOME_DONE)  # a flagged line does not stop the run
+        self.assertIn("HS check: 1 line(s) to look at in validation_report.md", state.messages)
+        saved = Shipment.model_validate_json((self.output_dir / "shipment.json").read_text())
+        self.assertEqual([c.outcome for c in saved.hs_checks], ["match", "mismatch"])
+        report = (self.output_dir / "validation_report.md").read_text()
+        self.assertIn("does not fit the tariff text (0.85)", report)
+        self.assertTrue((self.output_dir / "invoice_lines.xlsx").exists())
+        classify = {s["name"]: s for s in self.spans()}["classify"]["attributes"]
+        self.assertEqual((classify["hs_match"], classify["hs_mismatch"]), (1, 1))
+        self.assertNotIn("7318", (self.output_dir / "trace.jsonl").read_text())
+
+    def test_without_a_tariff_table_the_check_is_skipped(self):
+        from src.flow import OUTCOME_DONE
+        from src.tariff import TariffError
+
+        def hs_checker(lines):
+            raise TariffError("config/tariff/hs6.json not found")
+
+        self.add_pdfs()
+        state = self.run_with_hs_checker(hs_checker)
+        self.assertEqual(state.outcome, OUTCOME_DONE)
+        self.assertIn("HS check skipped: config/tariff/hs6.json not found", state.messages)
+        saved = Shipment.model_validate_json((self.output_dir / "shipment.json").read_text())
+        self.assertEqual(saved.hs_checks, [])
+
+    def test_answers_from_an_earlier_run_are_not_kept(self):
+        from src.schema import HsCheck
+
+        self.add_pdfs()
+        self.run_with_hs_checker(lambda lines: [HsCheck(line_no=1, outcome="mismatch")])
+        self.run_flow(FakeExtractor(make_shipment()))  # the same shipment, check off
+        saved = Shipment.model_validate_json((self.output_dir / "shipment.json").read_text())
+        self.assertEqual(saved.hs_checks, [])
+        self.assertNotIn("HS code check", (self.output_dir / "validation_report.md").read_text())
+
     def test_trace_marks_a_failed_step_without_the_message(self):
         def extractor(documents):
             raise RuntimeError("connection reset while sending INV-2026")
@@ -611,6 +670,23 @@ class MainExtractTests(unittest.TestCase):
         code, _, err = self.run_main()
         self.assertEqual(code, 1)
         self.assertIn("[jev.thresholds] document_type", err)
+
+    def test_the_hs_check_needs_the_key_too(self):
+        self.settings = {
+            **self.settings,
+            "models": {"extraction": "local/model"},
+            "hs_check": {"enabled": True, "tariff": "config/tariff/hs6.json"},
+            "jev": {"thresholds": {"hs_check": 0.8}},
+        }
+        code, _, err = self.run_main(key_missing=True)
+        self.assertEqual(code, 1)
+        self.assertIn("OPENROUTER_API_KEY is not set", err)
+
+    def test_a_bad_hs_check_setting_exits_1(self):
+        self.settings = {**self.settings, "hs_check": {"enabled": "yes"}}
+        code, _, err = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("settings.toml: [hs_check] enabled must be true or false", err)
 
     def test_scanned_pdf_exits_4(self):
         source = pymupdf.open()

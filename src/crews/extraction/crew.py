@@ -24,7 +24,7 @@ from opentelemetry import trace
 from pydantic import BaseModel
 
 from src import openrouter
-from src.classifier.base import Classifier
+from src.classifier.base import Classifier, jev_threshold
 from src.classifier.jev import open_jev
 from src.crews.extraction import guardrails
 from src.crews.extraction.outputs import (
@@ -151,18 +151,8 @@ def uses_jev(settings: dict) -> bool:
 
 
 def document_type_threshold(settings: dict) -> float:
-    """settings.toml `[jev.thresholds] document_type`: a number above 0 and at most 1.
-
-    Anything else is refused before Jev is called: NaN, for one, would let every answer
-    through, because no probability is ever below it.
-    """
-    threshold = settings["jev"]["thresholds"]["document_type"]
-    number = isinstance(threshold, int | float) and not isinstance(threshold, bool)
-    if not (number and 0 < threshold <= 1):
-        raise ValueError(
-            f"[jev.thresholds] document_type must be a number above 0 and at most 1, not {threshold!r}"
-        )
-    return threshold
+    """settings.toml `[jev.thresholds] document_type` (see jev_threshold)."""
+    return jev_threshold(settings, "document_type")
 
 
 def check_document_settings(settings: dict) -> None:

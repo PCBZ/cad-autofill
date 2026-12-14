@@ -53,3 +53,19 @@ Accepted: {{ issue.note }}
 - `{{ r.field }}`: {{ r.old | cell }} -> {{ r.new | cell }}{{ " (%s)" % r.note if r.note }}
 {% endfor %}
 {% endif %}
+{% if hs_checked %}
+
+## HS code check
+
+{{ hs_matched }} of {{ hs_checked }} line(s) fit the Customs Tariff text of their code's first 6 digits.
+{% if hs_flagged %}
+
+Look at these lines; the import file keeps every code as printed on the invoice.
+
+| Line | HS code | Subheading | Result |
+| --- | --- | --- | --- |
+{% for row in hs_flagged %}
+| {{ row.line_no }} | {{ row.hs_code | cell }} | {{ row.subheading | cell }} | {{ row.result }} |
+{% endfor %}
+{% endif %}
+{% endif %}
