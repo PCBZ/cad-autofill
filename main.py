@@ -106,6 +106,7 @@ def extract(settings: dict, shipment: Path, *, fresh: bool = False) -> int:
     load_env()
     # These import CrewAI, which fill does not need.
     from src import openrouter
+    from src.classifier.hs_check import check_hs_settings, make_hs_checker, uses_hs_check
     from src.crews.extraction.crew import (
         check_document_settings,
         make_extractor,
@@ -115,11 +116,12 @@ def extract(settings: dict, shipment: Path, *, fresh: bool = False) -> int:
 
     try:
         check_document_settings(settings)
+        check_hs_settings(settings)
     except ValueError as e:
         print(f"settings.toml: {e}", file=sys.stderr)
         return EXIT_SETTINGS
     model = settings["models"]["extraction"]
-    needs_key = openrouter.uses_openrouter(model) or uses_jev(settings)
+    needs_key = openrouter.uses_openrouter(model) or uses_jev(settings) or uses_hs_check(settings)
     if needs_key and not openrouter.api_key(settings):
         name = openrouter.api_key_env(settings)
         print(f"{name} is not set (put it in .env; see README).", file=sys.stderr)
@@ -136,6 +138,7 @@ def extract(settings: dict, shipment: Path, *, fresh: bool = False) -> int:
             extractor=make_extractor(settings),
             fingerprint=make_fingerprint(settings),
             fresh=fresh,
+            hs_checker=make_hs_checker(settings, PROJECT_ROOT),
         )
     except NotImplementedError as e:
         return not_implemented(str(e))

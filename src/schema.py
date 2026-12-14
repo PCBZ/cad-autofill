@@ -94,6 +94,24 @@ class Line(Strict):
     amount: float = Field(allow_inf_nan=False)
 
 
+# Jev's answers, then the results decided in code without asking Jev (#19).
+HsOutcome = Literal[
+    "match", "mismatch", "cannot_tell", "not_checked", "code_too_short", "not_in_tariff"
+]
+
+
+class HsCheck(Strict):
+    """The HS check of one invoice line (#19): does its goods description fit the Customs
+    Tariff text of its code's first 6 digits? It only flags the line: the code written to
+    the xlsx stays as printed. Kept on Shipment, not Line, because Line is also the
+    extraction model's output format."""
+
+    line_no: int = Field(ge=1)
+    outcome: HsOutcome
+    subheading: str | None = None  # the 6 digits checked, as "8406.90"
+    probability: float | None = Field(default=None, ge=0, le=1)  # of Jev's answer
+
+
 class ValidationIssue(Strict):
     field: str  # "header.gross_weight", "invoice_total", ...
     issue: str
@@ -146,6 +164,9 @@ class Shipment(Strict):
     # Document types the shipment came without (#18). Named in the report; not a
     # validation issue, since a missing document does not stop the run (#68).
     missing_documents: list[Literal["bl", "ci", "emf"]] = []
+    # One per invoice line once classify has run with the HS check on (#19); flagged
+    # lines are listed in the report. Not a validation issue: the run goes on.
+    hs_checks: list[HsCheck] = []
 
 
 class Correction(Strict):

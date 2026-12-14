@@ -234,3 +234,6 @@ __marimo__/
 # Gmail OAuth client and token
 /secrets/*
 !/secrets/.gitkeep
+
+# Customs Tariff table built by tools/build_tariff.py (#19): CBSA content, not redistributed
+config/tariff/

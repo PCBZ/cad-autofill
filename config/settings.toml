@@ -27,6 +27,19 @@ guardrail_max_retries = 3
 #             (no model call)
 identify_by = "jev"
 
+[hs_check]
+# After validation passes, Jev checks each invoice line's goods description against the
+# Customs Tariff text of its HS code's first 6 digits (#19). It only flags lines in
+# validation_report.md; the xlsx keeps every code as printed. Below
+# [jev.thresholds] hs_check a line is "not checked".
+enabled = true
+# Built on this computer by `python tools/build_tariff.py` from `source` (CBSA's Customs
+# Tariff schedule). Not committed: CBSA's terms do not allow redistributing it. Without
+# the table the check is skipped and the run goes on. Rebuild when CBSA issues a new
+# edition, and update `source` to it.
+tariff = "config/tariff/hs6.json"
+source = "https://www.cbsa-asfc.gc.ca/trade-commerce/tariff-tarif/2026/01-99/01-99-2026-3-eng.xlsx"
+
 [jev.thresholds]  # below threshold: leave blank and flag; tune on samples
 document_type = 0.80
 hs_check = 0.80

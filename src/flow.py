@@ -1,23 +1,27 @@
 """ShipmentFlow: the fixed order of the extract command.
 
     load -> extract -> validate -+- passed -> classify -> write_excel -> done
-               (same PDFs, prompts and model as last time: the saved extraction, no model)
+               (same PDFs, prompts and model as last time: the saved extraction, no
+                extraction call; classify still asks Jev when the HS check is on)
                                  `- failed -> write_review -> stop for a person
     load (corrections.toml found) -> apply_corrections -> validate -> ...
-    load (already reviewed, no corrections.toml) -> validate -> ...  saved shipment.json, no model;
+    load (already reviewed, no corrections.toml) -> validate -> ...  saved shipment.json, no
+        extraction call;
         delete output/<shipment>/ to extract again from the PDFs
 
-Only extraction needs a model, so it is the one step passed in from outside
-(`extractor`): the extraction crew (src/crews/extraction) in main.py, a fake in tests. The other
-steps are code; the review files and corrections are src/review.py (#36), the import
-file is src/excel_writer.py (#11). classify is a stub until #19 (HS check, unit
-mapping). Jev's document types (#18) are decided inside the extractor, before the crew
-runs, since they pick which PDF each specialist reads.
+The steps that call a model are passed in from outside: `extractor` (the extraction crew,
+src/crews/extraction) and `hs_checker` (Jev's HS check, src/classifier/hs_check.py, #19);
+main.py builds them, tests pass fakes. The other steps are code; the review files and
+corrections are src/review.py (#36), the import file is src/excel_writer.py (#11). Jev's
+document types (#18) are decided inside the extractor, before the crew runs, since they
+pick which PDF each specialist reads. classify runs the HS check after validation, so its
+answers are not part of the saved extraction; they only flag lines in the report.
 
 The Flow state is not persisted: a stopped run resumes from output/<shipment>/shipment.json.
 """
 
 import json
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 
@@ -25,6 +29,7 @@ from crewai.flow.flow import Flow, listen, or_, router, start
 from opentelemetry.trace import Span
 
 from src import excel_writer, report, review, validator
+from src.classifier.hs_check import HsChecker, HsCheckSkipped
 from src.fingerprint import EXTRACTION, write_atomic
 from src.schema import Email, Shipment, ShipmentState
 from src.telemetry import RunTrace
@@ -59,8 +64,10 @@ class ShipmentFlow(Flow[ShipmentState]):
         template: excel_writer.Template,
         fingerprint: Fingerprint | None = None,
         fresh: bool = False,
+        hs_checker: HsChecker | None = None,
     ):
         super().__init__(suppress_flow_events=True)
+        self.hs_checker = hs_checker  # None: the HS check is off
         self.shipment_dir = shipment_dir
         self.output_dir = output_dir
         self.settings = settings
@@ -96,7 +103,8 @@ class ShipmentFlow(Flow[ShipmentState]):
             if reviewed:
                 # A fresh run would overwrite the person's values and the review log, so
                 # use them as saved: validate again and rewrite the outputs (the xlsx, if
-                # an earlier run could not write it). No model call.
+                # an earlier run could not write it). No extraction call; the HS check,
+                # when on, runs again on the saved lines.
                 span.set_attribute("mode", "reviewed")
                 self.mode = "reviewed"
                 self.state.shipment = reviewed
@@ -261,7 +269,25 @@ class ShipmentFlow(Flow[ShipmentState]):
     @listen("passed")
     def classify(self) -> None:
         with self.trace.step("classify") as span:
-            span.set_attribute("skipped", "Jev HS check and unit mapping are issue #19")
+            shipment = self.state.shipment
+            shipment.hs_checks = []  # never keep answers about lines as they were before
+            if self.hs_checker is None:
+                span.set_attribute("skipped", "HS check is off ([hs_check] enabled)")
+                return
+            try:
+                shipment.hs_checks = self.hs_checker(shipment.lines)
+            except HsCheckSkipped as e:
+                span.set_attribute("skipped", e.reason)
+                self.state.messages.append(f"HS check skipped: {e}")
+                return
+            # Counts only, never descriptions or codes.
+            for outcome, count in Counter(c.outcome for c in shipment.hs_checks).items():
+                span.set_attribute(f"hs_{outcome}", count)
+            flagged = sum(c.outcome != "match" for c in shipment.hs_checks)
+            if flagged:
+                self.state.messages.append(
+                    f"HS check: {flagged} line(s) to look at in validation_report.md"
+                )
 
     @listen(classify)
     def write_excel(self) -> None:
@@ -309,12 +335,14 @@ def run_extract(
     template: excel_writer.Template | None = None,
     fingerprint: Fingerprint | None = None,
     fresh: bool = False,
+    hs_checker: HsChecker | None = None,
 ) -> ShipmentState:
     """Run the extract command for one shipment folder and return the final state.
 
     The import template is read before anything else, so a broken
     config/excel_template.toml (excel_writer.TemplateError) costs no model call.
     With `fingerprint`, an unchanged shipment reuses its saved extraction unless `fresh`.
+    With `hs_checker`, classify runs the HS check (#19); without it the check is off.
     """
     flow = ShipmentFlow(
         shipment_dir=shipment_dir,
@@ -324,6 +352,7 @@ def run_extract(
         template=template or excel_writer.load_template(),
         fingerprint=fingerprint,
         fresh=fresh,
+        hs_checker=hs_checker,
     )
     try:
         with flow.trace.step("run") as span:
