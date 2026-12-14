@@ -1,10 +1,12 @@
 """ShipmentFlow: the fixed order of the extract command.
 
     load -> extract -> validate -+- passed -> classify -> write_excel -> done
-               (same PDFs, prompts and model as last time: the saved extraction, no model)
+               (same PDFs, prompts and model as last time: the saved extraction, no
+                extraction call; classify still asks Jev when the HS check is on)
                                  `- failed -> write_review -> stop for a person
     load (corrections.toml found) -> apply_corrections -> validate -> ...
-    load (already reviewed, no corrections.toml) -> validate -> ...  saved shipment.json, no model;
+    load (already reviewed, no corrections.toml) -> validate -> ...  saved shipment.json, no
+        extraction call;
         delete output/<shipment>/ to extract again from the PDFs
 
 The steps that call a model are passed in from outside: `extractor` (the extraction crew,
@@ -27,7 +29,7 @@ from crewai.flow.flow import Flow, listen, or_, router, start
 from opentelemetry.trace import Span
 
 from src import excel_writer, report, review, validator
-from src.classifier.hs_check import HsChecker, TariffError
+from src.classifier.hs_check import HsChecker, HsCheckSkipped
 from src.fingerprint import EXTRACTION, write_atomic
 from src.schema import Email, Shipment, ShipmentState
 from src.telemetry import RunTrace
@@ -101,7 +103,8 @@ class ShipmentFlow(Flow[ShipmentState]):
             if reviewed:
                 # A fresh run would overwrite the person's values and the review log, so
                 # use them as saved: validate again and rewrite the outputs (the xlsx, if
-                # an earlier run could not write it). No model call.
+                # an earlier run could not write it). No extraction call; the HS check,
+                # when on, runs again on the saved lines.
                 span.set_attribute("mode", "reviewed")
                 self.mode = "reviewed"
                 self.state.shipment = reviewed
@@ -273,8 +276,8 @@ class ShipmentFlow(Flow[ShipmentState]):
                 return
             try:
                 shipment.hs_checks = self.hs_checker(shipment.lines)
-            except TariffError as e:
-                span.set_attribute("skipped", "no tariff table")
+            except HsCheckSkipped as e:
+                span.set_attribute("skipped", e.reason)
                 self.state.messages.append(f"HS check skipped: {e}")
                 return
             # Counts only, never descriptions or codes.

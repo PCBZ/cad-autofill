@@ -22,6 +22,7 @@ sys.path.insert(0, str(HERE))
 
 from src.classifier.base import Answer
 from src.classifier.hs_check import (
+    HsCheckSkipped,
     check_hs_settings,
     check_lines,
     make_hs_checker,
@@ -336,10 +337,11 @@ class SettingsTests(unittest.TestCase):
             checker = make_hs_checker(SETTINGS, Path(folder))
             with (
                 mock.patch("src.classifier.jev.open_jev") as open_jev,
-                self.assertRaises(TariffError),
+                self.assertRaisesRegex(HsCheckSkipped, "tools/build_tariff.py") as caught,
             ):
                 checker([line(1, "7318.15")])
             open_jev.assert_not_called()
+            self.assertEqual(caught.exception.reason, "no tariff table")
 
     @unittest.skipUnless(HAVE_EXTRACT, "needs requirements-extract.txt")
     def test_the_checker_reads_the_table_and_asks_jev(self):
@@ -352,6 +354,27 @@ class SettingsTests(unittest.TestCase):
                 checks = checker([line(1, "7318.15")])
             open_jev.assert_called_once_with(SETTINGS)
         self.assertEqual(checks[0].outcome, "match")
+
+    @unittest.skipUnless(HAVE_EXTRACT, "needs requirements-extract.txt")
+    def test_a_failed_jev_request_skips_the_whole_check(self):
+        from typesafe_sdk import TypeSafeError
+
+        class FailingClassifier:
+            def hs_check(self, description, hs_code, tariff_text):
+                raise TypeSafeError("connection reset while sending Hex bolts M8")
+
+        with tempfile.TemporaryDirectory() as folder:
+            write_tariff(Path(folder) / "config/tariff/hs6.json", TABLE, "src")
+            checker = make_hs_checker(SETTINGS, Path(folder))
+            with (
+                mock.patch("src.classifier.jev.open_jev") as open_jev,
+                self.assertRaises(HsCheckSkipped) as caught,
+            ):
+                open_jev.return_value.__enter__.return_value = FailingClassifier()
+                checker([line(1, "7318.15")])
+        self.assertEqual(caught.exception.reason, "jev request failed")
+        self.assertIn("TypeSafeError", str(caught.exception))
+        self.assertNotIn("Hex bolts", str(caught.exception))  # the error's text is not kept
 
     def test_settings_toml_turns_it_on_with_an_ignored_table_from_cbsa(self):
         with (HERE.parent / "config" / "settings.toml").open("rb") as f:
@@ -396,6 +419,15 @@ class JevHsCheckTests(unittest.TestCase):
         for text in ("Cotton T-shirts", "6109.10.00", "T-shirts, knitted. - Of cotton"):
             self.assertIn(text, state)
         self.assertEqual((jev.requests, jev.input_tokens), (1, 50))
+
+    def test_a_long_description_is_cut_before_the_code_or_the_tariff_text(self):
+        from src.classifier.jev import MAX_STATE_BYTES, clip, hs_state
+
+        state = clip(hs_state("bolt " * MAX_STATE_BYTES, "7318.15.90", TABLE["7318.15"]))
+        self.assertLessEqual(len(state.encode("utf-8")), MAX_STATE_BYTES)
+        self.assertIn("HS code on the invoice: 7318.15.90\n", state)
+        self.assertIn(TABLE["7318.15"], state)
+        self.assertIn("Goods description on the invoice: bolt bolt", state)
 
 
 class ReportTests(unittest.TestCase):

@@ -37,9 +37,9 @@ DOCUMENT_TYPE = Choice(
 
 HS_CHECK = Choice(
     instructions=(
-        "An invoice line for a Canadian customs entry gives a goods description and an HS "
-        "code. Below them is the Canadian Customs Tariff text for the code's first six "
-        "digits. Judge only from these texts: does the description fit that tariff text?"
+        "An invoice line for a Canadian customs entry gives an HS code and a goods "
+        "description. With them is the Canadian Customs Tariff text for the code's first "
+        "six digits. Judge only from these texts: does the description fit that tariff text?"
     ),
     criteria={
         "match": "The goods described are of the kind the tariff text covers",
@@ -50,11 +50,13 @@ HS_CHECK = Choice(
 
 
 def hs_state(description: str, hs_code: str, tariff_text: str) -> str:
-    """The text Jev reads for one line's HS check."""
+    """The text Jev reads for one line's HS check. The description comes last, so if the
+    text is too long, clip() cuts only the description, never the code or tariff text
+    (the longest tariff text in the T2026-3 schedule is about 9,200 characters)."""
     return (
-        f"Goods description on the invoice: {description}\n"
         f"HS code on the invoice: {hs_code}\n"
-        f"Customs Tariff text for its first six digits: {tariff_text}"
+        f"Customs Tariff text for its first six digits: {tariff_text}\n"
+        f"Goods description on the invoice: {description}"
     )
 
 

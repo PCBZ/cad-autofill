@@ -21,7 +21,7 @@ import openpyxl
 import pymupdf
 
 from src.review import read_corrections
-from src.schema import Shipment
+from src.schema import HsCheck, Shipment
 from test_pdf_text import INVOICE_LINES, add_text_page, make_scan
 from test_validator import make_shipment
 
@@ -422,7 +422,6 @@ class FlowTests(unittest.TestCase):
 
     def test_the_hs_check_flags_lines_in_the_report_and_goes_on(self):
         from src.flow import OUTCOME_DONE
-        from src.schema import HsCheck
 
         def hs_checker(lines):
             self.assertEqual([line.hs_code for line in lines], ["7318.15", "7318.16"])
@@ -459,28 +458,39 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(classify["hs_match"], 2)
         self.assertNotIn("hs_mismatch", classify)
 
-    def test_without_a_tariff_table_the_check_is_skipped(self):
+    def test_a_skipped_check_still_writes_the_report_and_the_xlsx(self):
+        from src.classifier.hs_check import HsCheckSkipped
         from src.flow import OUTCOME_DONE
-        from src.tariff import TariffError
 
         def hs_checker(lines):
-            raise TariffError("config/tariff/hs6.json not found")
+            raise HsCheckSkipped("a Jev request failed (TypeSafeAPIConnectionError)", "jev")
 
         self.add_pdfs()
         state = self.run_with_hs_checker(hs_checker)
         self.assertEqual(state.outcome, OUTCOME_DONE)
-        self.assertIn("HS check skipped: config/tariff/hs6.json not found", state.messages)
-        saved = Shipment.model_validate_json((self.output_dir / "shipment.json").read_text())
-        self.assertEqual(saved.hs_checks, [])
+        self.assertIn(
+            "HS check skipped: a Jev request failed (TypeSafeAPIConnectionError)", state.messages
+        )
+        self.assertTrue((self.output_dir / "invoice_lines.xlsx").exists())
+        self.assertTrue((self.output_dir / "validation_report.md").exists())
+        self.assertEqual(self.saved().hs_checks, [])
+        classify = {s["name"]: s for s in self.spans()}["classify"]["attributes"]
+        self.assertEqual(classify["skipped"], "jev")
 
-    def test_answers_from_an_earlier_run_are_not_kept(self):
-        from src.schema import HsCheck
+    def test_answers_saved_by_an_earlier_run_are_not_kept(self):
+        from src.flow import OUTCOME_DONE
 
         self.add_pdfs()
+        self.run_flow(FakeExtractor(conflict_shipment()))
+        fill_in(self.output_dir, {"invoice_total": "2500", "header.gross_weight": "1240"})
         self.run_with_hs_checker(lambda lines: [HsCheck(line_no=1, outcome="mismatch")])
-        self.run_flow(FakeExtractor(make_shipment()))  # the same shipment, check off
-        saved = Shipment.model_validate_json((self.output_dir / "shipment.json").read_text())
-        self.assertEqual(saved.hs_checks, [])
+        self.assertEqual(len(self.saved().hs_checks), 1)
+        # Reviewed now: the next run loads that shipment.json, answers and all, and runs
+        # with the check off. The saved answer must not survive into the new outputs.
+        state = self.run_flow(FakeExtractor(make_shipment()))
+        self.assertEqual(state.outcome, OUTCOME_DONE)
+        self.assertIn("used the reviewed", state.messages[0])
+        self.assertEqual(self.saved().hs_checks, [])
         self.assertNotIn("HS code check", (self.output_dir / "validation_report.md").read_text())
 
     def test_trace_marks_a_failed_step_without_the_message(self):
