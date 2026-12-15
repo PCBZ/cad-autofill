@@ -1,13 +1,15 @@
-"""Offline tests for the pure parts of tools/demo_import.py and tools/demo_rpa_safety.py:
-popup rules, settings checks, control lookup failures. No Windows UI access."""
+"""Offline tests for the pure parts of src/rpa/windows.py (moved there from
+tools/demo_import.py) and tools/demo_rpa_safety.py: popup rules, settings checks,
+control lookup failures, the focus wait. No Windows UI access."""
 
 import unittest
 
+from src.rpa import windows
 from src.rpa.importer import ImporterError
 from src.rpa.locate import ConfigError, FieldCheckError
-from src.rpa.safety import WindowId
-from tools import demo_import
-from tools.demo_import import DIALOG_CLASS, MENU_CLASS, CandataUI, PopupPolicy, _import_settings
+from src.rpa.safety import SafetyGuard, StopRun, WindowId
+from src.rpa.windows import DIALOG_CLASS, MENU_CLASS, CandataUI, PopupPolicy, wait_for_focus
+from src.rpa.windows import import_settings as _import_settings
 from tools.demo_rpa_safety import _expected_windows
 
 IMPORTER = "Details Importer"
@@ -105,13 +107,46 @@ class ControlLookupTests(unittest.TestCase):
         def not_found(root, name, field):
             raise FieldCheckError("no Button named 'Okk'")
 
-        original = demo_import.resolve_control
-        demo_import.resolve_control = not_found
+        original = windows.resolve_control
+        windows.resolve_control = not_found
         try:
             with self.assertRaisesRegex(ImporterError, "cannot find ok_button"):
                 ui.control("ok_button")
         finally:
-            demo_import.resolve_control = original
+            windows.resolve_control = original
+
+
+class WaitForFocusTests(unittest.TestCase):
+    def guard(self, foreground):
+        return SafetyGuard(
+            7, register=lambda *a: None, unregister=lambda h: None, get_foreground_pid=foreground
+        )
+
+    def test_returns_at_once_when_candata_is_in_front(self):
+        said = []
+        wait_for_focus(self.guard(lambda: 7), 7, say=said.append)
+        self.assertEqual(said, [])
+
+    def test_waits_until_candata_comes_to_the_front(self):
+        pids = iter([1, 1, 7])
+        sleeps = []
+        wait_for_focus(self.guard(lambda: next(pids)), 7, say=lambda m: None, sleep=sleeps.append)
+        self.assertEqual(sleeps, [0.2])
+
+    def test_gives_up_after_the_timeout_and_leaves_the_stop_to_check_focus(self):
+        now = iter([0, 0, 5, 11])
+        guard = self.guard(lambda: 1)
+        wait_for_focus(
+            guard, 7, 10, say=lambda m: None, clock=lambda: next(now), sleep=lambda s: None
+        )
+        with self.assertRaises(StopRun):
+            guard.check_focus()
+
+    def test_esc_ends_the_wait(self):
+        guard = self.guard(lambda: 1)
+        guard.stop("'esc' was pressed")
+        with self.assertRaises(StopRun):
+            wait_for_focus(guard, 7, say=lambda m: None)
 
 
 class DemoRpaSafetyTests(unittest.TestCase):

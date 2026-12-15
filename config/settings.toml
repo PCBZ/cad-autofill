@@ -73,6 +73,7 @@ output = "output"
 
 [timeouts]
 control_wait_seconds = 10  # RPA: wait for a control to appear
+focus_wait_seconds = 30    # RPA fill: wait for the person to click Candata after typing "go"
 import_wait_seconds = 60   # RPA: wait for the Excel import to finish
 
 [rpa]

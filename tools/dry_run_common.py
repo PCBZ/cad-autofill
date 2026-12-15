@@ -9,11 +9,10 @@ instead of needing the same patch made twice.
 
 import argparse
 import json
-import time
 import tomllib
 from pathlib import Path
 
-from src.rpa.safety import SafetyGuard
+from src.rpa.windows import wait_for_focus  # noqa: F401 - the dry-run tools import it from here
 from tools.scan_candata_controls import Candidate, enumerate_windows, pick_target, print_candidates
 
 DEFAULT_CONFIG = Path("config/header_fields.toml")
@@ -28,22 +27,6 @@ def read_toml(path: Path) -> dict:
 
 def read_shipment(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
-
-
-def wait_for_focus(guard: SafetyGuard, target_pid: int, timeout: float = 10) -> None:
-    """Poll for Candata to come to the front: the console running this
-    command has focus when it starts, not Candata. Checks the stop signal
-    every poll (same as SafetyGuard.wait_until), so Esc aborts this wait
-    immediately instead of only once it ends."""
-    guard.check()
-    if guard._get_foreground_pid() == target_pid:
-        return
-    print(f"Click the Candata window to bring it to the front (waiting up to {timeout:g}s)...")
-    deadline = time.perf_counter() + timeout
-    while time.perf_counter() < deadline and guard._get_foreground_pid() != target_pid:
-        guard.check()
-        time.sleep(0.2)
-    guard.check()
 
 
 def add_common_args(p: argparse.ArgumentParser) -> None:
