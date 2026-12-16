@@ -2,10 +2,10 @@
 
 UNVERIFIED: how Candata's candidate list is represented in the UI Automation
 tree is not yet known (a "List" control near the field, a separate popup
-window, something else). `_find_candidate_list` below is a best-effort
-guess -- it tries a UIA List control near the typed field first, then scans
-the process's other top-level windows for one -- expect to revise it after
-seeing what actually appears, the same way src/rpa/locate.py's relations
+window, something else). `find_candidate_list` in src/rpa/windows.py is a
+best-effort guess -- it tries a UIA List control near the typed field first,
+then scans the process's other top-level windows for one -- expect to revise
+it after seeing what actually appears, the same way src/rpa/locate.py's relations
 needed fixing after inspecting real Candata.
 
 Fills carrier_code, port_of_entry (header) and package_type, currency (cci)
@@ -36,9 +36,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from src.rpa.autocomplete_fields import AutocompleteActions, FillError, fill_autocomplete_field
-from src.rpa.locate import ConfigError, PywinautoView, load_config, walk
+from src.rpa.autocomplete_fields import FillError, fill_autocomplete_field
+from src.rpa.locate import ConfigError, PywinautoView, load_config
 from src.rpa.safety import SafetyGuard, StopRun
+from src.rpa.windows import autocomplete_actions
 from tools.dry_run_common import (
     add_common_args,
     find_target,
@@ -47,72 +48,12 @@ from tools.dry_run_common import (
     read_toml,
     wait_for_focus,
 )
-from tools.scan_candata_controls import enumerate_windows
 
 # Which fields this dry run tries, per screen -- the issue #24 scope.
 FIELDS_BY_SCREEN = {
     "header": ["carrier_code", "port_of_entry"],
     "cci": ["package_type", "currency"],
 }
-
-
-def _find_candidate_list(backend: str, target_pid: int, near: PywinautoView) -> list[PywinautoView]:
-    """Best-effort, unverified: a UIA List control near `near` (the typed
-    field), else one found by scanning the process's other top-level windows.
-    Returns its ListItem children, or []. See the module docstring."""
-    import pywinauto
-
-    for ctrl in walk(near.parent() or near):
-        if ctrl.control_type == "List":
-            return [c for c in ctrl.children() if c.control_type == "ListItem"]
-
-    for w in enumerate_windows():
-        if w.pid != target_pid or w.minimized:
-            continue
-        try:
-            candidate_window = PywinautoView(
-                pywinauto.Desktop(backend=backend).window(handle=w.hwnd).wrapper_object()
-            )
-        except Exception:
-            continue
-        if candidate_window.control_type == "List":
-            return [c for c in candidate_window.children() if c.control_type == "ListItem"]
-        for ctrl in walk(candidate_window):
-            if ctrl.control_type == "List":
-                return [c for c in ctrl.children() if c.control_type == "ListItem"]
-    return []
-
-
-def _pywinauto_actions(backend: str, target_pid: int) -> AutocompleteActions:
-    def click_input(view: PywinautoView) -> None:
-        view._ctrl.click_input()
-
-    def select_all(view: PywinautoView) -> None:
-        view._ctrl.type_keys("^a")
-
-    def type_keys(view: PywinautoView, chunk: str) -> None:
-        view._ctrl.type_keys(chunk, with_spaces=True)
-
-    def read_value(view: PywinautoView) -> str:
-        try:
-            return str(view._ctrl.get_value())
-        except Exception:
-            return view._ctrl.window_text()
-
-    def list_candidates(view: PywinautoView) -> list[PywinautoView]:
-        return _find_candidate_list(backend, target_pid, view)
-
-    def select_candidate(candidate: PywinautoView) -> None:
-        candidate._ctrl.click_input()
-
-    return AutocompleteActions(
-        click_input=click_input,
-        select_all=select_all,
-        type_keys=type_keys,
-        read_value=read_value,
-        list_candidates=list_candidates,
-        select_candidate=select_candidate,
-    )
 
 
 def parse_args(argv=None) -> argparse.Namespace:
@@ -160,7 +101,7 @@ def main(argv=None) -> int:
     wait_seconds = settings.get("timeouts", {}).get("control_wait_seconds", 10)
     field_names = FIELDS_BY_SCREEN[args.screen]
     values = shipment.get(args.screen, {})
-    actions = _pywinauto_actions(backend, target.pid)
+    actions = autocomplete_actions(backend, target.pid)
     results: list[tuple[str, str]] = []
 
     guard = SafetyGuard(target.pid)

@@ -181,7 +181,7 @@ class SafetyGuard:
         is_expected: Callable[[WindowId], bool],
         *,
         list_windows: Callable[[], Iterable[WindowId]],
-        screenshot: Callable[[str], None],
+        screenshot: Callable[[str], bool | None],
         screenshot_path: str,
     ) -> None:
         """Stop the run for any open window `is_expected` rejects.
@@ -199,7 +199,8 @@ class SafetyGuard:
         exists to catch; a caller that does expect blank titles must say so
         explicitly. Never clicks "OK" or otherwise dismisses the window itself:
         `screenshot` is called with `screenshot_path` before the run stops, so a
-        person can see what appeared.
+        person can see what appeared. If it returns False (the capture failed),
+        the stop reason says so instead of naming the path as saved.
 
         `list_windows` should list only Candata's own top-level windows, not the
         whole desktop: an unrelated app (Outlook, a browser) must not stop the
@@ -208,11 +209,13 @@ class SafetyGuard:
         self.check()
         for window in list_windows():
             if not is_expected(window):
-                screenshot(screenshot_path)
-                self.stop(
-                    f"unexpected window {window.title!r} (hwnd={window.hwnd:#x}); "
+                saved = screenshot(screenshot_path) is not False
+                shot = (
                     f"screenshot saved to {screenshot_path}"
+                    if saved
+                    else f"could not save a screenshot to {screenshot_path}"
                 )
+                self.stop(f"unexpected window {window.title!r} (hwnd={window.hwnd:#x}); {shot}")
                 self.check()
 
 

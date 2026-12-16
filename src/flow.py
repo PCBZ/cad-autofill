@@ -28,7 +28,7 @@ from pathlib import Path
 from crewai.flow.flow import Flow, listen, or_, router, start
 from opentelemetry.trace import Span
 
-from src import excel_writer, report, review, validator
+from src import excel_writer, handoff, report, review, validator
 from src.classifier.hs_check import HsChecker, HsCheckSkipped
 from src.fingerprint import EXTRACTION, write_atomic
 from src.schema import Email, Shipment, ShipmentState
@@ -296,6 +296,8 @@ class ShipmentFlow(Flow[ShipmentState]):
             path = self.output_dir / excel_writer.FILE_NAME
             try:
                 rows = excel_writer.write_lines(self.state.shipment.lines, path, self.template)
+                # Pairs this xlsx with the shipment.json saved above, for fill (#28).
+                handoff.write_manifest(self.output_dir)
             except OSError as e:
                 span.set_attribute("failed", type(e).__name__)
                 return self._stop(

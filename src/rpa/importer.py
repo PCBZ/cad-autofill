@@ -124,6 +124,7 @@ def import_lines(
     import_wait_seconds: float = 60,
     check_popups: Callable[[], None] = lambda: None,
     stop_before_ok: bool = False,
+    on_ok: Callable[[], None] = lambda: None,
 ) -> int:
     """Import `xlsx` into the CCI on screen and verify it against `expected_rows`
     (the number of `lines` in shipment.json) and, if given, `expected_total` (the
@@ -132,6 +133,9 @@ def import_lines(
     With `stop_before_ok`, every step and check runs up to the preview, then Cancel
     is clicked instead of OK and the CCI's Lines count must be unchanged: a rehearsal
     that adds nothing to the entry. Returns the preview's row count then.
+
+    `on_ok` is called just before OK is clicked: from then on Candata may hold the
+    rows, even if a later check fails.
 
     Returns the imported row count. Raises `ImporterError` for any check that
     fails (see the module docstring), and `StopRun` (via `guard`) if Esc is pressed,
@@ -275,6 +279,7 @@ def import_lines(
             )
         return preview
 
+    on_ok()
     act(lambda: actions.click(OK_BUTTON))
     wait_for(
         lambda: not actions.window_open(IMPORTER),

@@ -83,16 +83,24 @@ def fill_text_field(
     *,
     chunk_size: int = 8,
     wait_seconds: float = 10,
+    check_popups: Callable[[], None] = lambda: None,
 ) -> str:
     """Fill one field and verify it by reading it back.
 
     Returns `"filled"`, or `"skipped"` for an empty `value` (the box is left
     untouched). Raises `FillError` on anything that should stop the run: the
     field not `"verified"`, not exactly one control, a box that already holds
-    a different value, Esc pressed mid-type, or a read-back mismatch.
+    a different value, or a read-back mismatch. Raises `StopRun` (via `guard`)
+    for Esc, Candata losing focus, or `check_popups` finding an unexpected
+    window: all three are checked before every click, select-all and typed
+    chunk, and on every poll of the read-back wait.
     """
-    guard.check()
-    guard.check_focus()
+
+    def tick() -> None:
+        guard.check_focus()  # also checks the stop signal
+        check_popups()
+
+    tick()
 
     if field.get("type") not in TEXT_FIELD_TYPES:
         raise FillError(f"{field_name}: not a text/integer/decimal field, out of scope here")
@@ -117,16 +125,17 @@ def fill_text_field(
         )
 
     escaped = escape_for_type_keys(text)
+    tick()
     actions.click_input(control)
-    guard.check()
+    tick()
     actions.select_all(control)
-    guard.check()
     for chunk in _chunk_keys(escaped, chunk_size):
+        tick()
         actions.type_keys(control, chunk)
-        guard.check()
+    tick()
 
     read_back = guard.wait_until(
-        lambda: actions.read_value(control) or None,
+        lambda: (tick(), actions.read_value(control) or None)[-1],
         timeout=wait_seconds,
         what=f"{field_name} read-back",
     )

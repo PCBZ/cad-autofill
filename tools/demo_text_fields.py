@@ -36,7 +36,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.rpa.locate import ConfigError, PywinautoView, load_config
 from src.rpa.safety import SafetyGuard, StopRun
-from src.rpa.text_fields import FieldActions, FillError, fill_text_field
+from src.rpa.text_fields import FillError, fill_text_field
+from src.rpa.windows import text_field_actions
 from tools.dry_run_common import (
     add_common_args,
     find_target,
@@ -53,27 +54,6 @@ FIELDS_BY_SCREEN = {
     "header": ["bl_number", "cargo_control_number", "container", "gross_weight"],
     "cci": ["packages"],
 }
-
-
-def _pywinauto_actions() -> FieldActions:
-    def click_input(view: PywinautoView) -> None:
-        view._ctrl.click_input()
-
-    def select_all(view: PywinautoView) -> None:
-        view._ctrl.type_keys("^a")
-
-    def type_keys(view: PywinautoView, chunk: str) -> None:
-        view._ctrl.type_keys(chunk, with_spaces=True)
-
-    def read_value(view: PywinautoView) -> str:
-        try:
-            return str(view._ctrl.get_value())
-        except Exception:
-            return view._ctrl.window_text()
-
-    return FieldActions(
-        click_input=click_input, select_all=select_all, type_keys=type_keys, read_value=read_value
-    )
 
 
 def parse_args(argv=None) -> argparse.Namespace:
@@ -118,7 +98,7 @@ def main(argv=None) -> int:
     wait_seconds = settings.get("timeouts", {}).get("control_wait_seconds", 10)
     field_names = FIELDS_BY_SCREEN[args.screen]
     values = shipment.get(args.screen, {})
-    actions = _pywinauto_actions()
+    actions = text_field_actions()
     results: list[tuple[str, str]] = []
 
     guard = SafetyGuard(target.pid)
