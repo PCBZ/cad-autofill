@@ -701,6 +701,14 @@ class MainFillTests(unittest.TestCase):
         self.assertEqual(code, 4)
         self.assertIn("no Candata window found", printed)
 
+    def test_no_pywinauto_is_a_settings_error(self):
+        def connect(*args):
+            raise ImportError("No module named 'pywinauto'")
+
+        code, printed = self.run_fill(connect=connect)
+        self.assertEqual(code, 1)
+        self.assertIn("install requirements-fill.txt", printed)
+
     def test_a_stopped_run_exits_4_and_still_writes_the_log(self):
         def connect(*args):
             g = guard()

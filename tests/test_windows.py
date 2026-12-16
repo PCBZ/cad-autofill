@@ -2,6 +2,7 @@
 `connect`, finding Candata, the popup check and the UI actions. pywinauto, the
 window list and the screen are faked; nothing touches a real window."""
 
+import re
 import sys
 import tempfile
 import unittest
@@ -262,7 +263,8 @@ class PopupCheckTests(unittest.TestCase):
         self.assertEqual(self.said, ["unexpected window: hwnd=9"])
 
     def test_a_failed_screenshot_is_not_reported_as_saved(self):
-        with self.assertRaisesRegex(StopRun, "could not save a screenshot to shots/p.png"):
+        shot = re.escape(str(Path("shots/p.png")))  # shots\p.png on Windows
+        with self.assertRaisesRegex(StopRun, f"could not save a screenshot to {shot}"):
             self.run_check([WindowId(9, "Error")], saved=False)
 
     def test_the_import_dialogs_pass_only_in_the_import_stage(self):
@@ -316,6 +318,162 @@ class ImportActionsTests(unittest.TestCase):
     def test_a_menu_that_closed(self):
         with self.assertRaisesRegex(ImporterError, "closed"):
             self.ui(self.importer()).choose_column("B")
+
+
+class CandataUITests(unittest.TestCase):
+    """CandataUI finds the import dialogs by title among Candata's own windows."""
+
+    def setUp(self):
+        self.importer = Ctrl(
+            "Details Importer",
+            "Window",
+            [Ctrl("OK", "Button"), Ctrl("File Name", "Edit", value="C:\\x.xlsx")],
+        )
+        self.windows = [CANDATA, Candidate(0x20, "Details Importer", 42, "Candata.exe", False)]
+        self.facts = {0x10: (True, "SWT_Window0", 0), 0x20: (True, "#32770", 0x10)}
+        config = {
+            **IMPORT_CONFIG,
+            "ok_button": {
+                "screen": "importer",
+                "locator": {"title": "OK", "control_type": "Button"},
+            },
+            "file_name": {
+                "screen": "importer",
+                "locator": {"title": "File Name", "control_type": "Edit"},
+            },
+        }
+        for p in (
+            patch.object(windows, "enumerate_windows", lambda: self.windows),
+            patch.object(windows, "window_facts", lambda hwnd: self.facts[hwnd]),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+        pywinauto = fake_pywinauto({0x20: self.importer})
+        self.ui = windows.CandataUI(pywinauto, config, "main root", 42, "uia")
+
+    def test_finds_an_open_dialog_by_title(self):
+        self.assertEqual(self.ui.hwnd(IMPORTER), 0x20)
+        self.assertIsNone(self.ui.hwnd(windows.FILE_DIALOG))
+        self.assertEqual(self.ui.root("main"), ("main root", 0))
+        root, hwnd = self.ui.root(IMPORTER)
+        self.assertEqual((root.name, hwnd), ("Details Importer", 0x20))
+        self.assertIs(self.ui.root(IMPORTER)[0], root)  # cached per handle
+
+    def test_a_dialog_that_is_not_open(self):
+        with self.assertRaisesRegex(ImporterError, "'Select input file' is not open"):
+            self.ui.root(windows.FILE_DIALOG)
+
+    def test_two_dialogs_with_the_same_title(self):
+        self.windows.append(Candidate(0x21, "Details Importer", 42, "Candata.exe", False))
+        self.facts[0x21] = (True, "#32770", 0x10)
+        with self.assertRaisesRegex(ImporterError, "2 windows titled 'Details Importer'"):
+            self.ui.hwnd(IMPORTER)
+
+    def test_finds_an_open_menu(self):
+        self.assertIsNone(self.ui.hwnd(windows.COLUMN_MENU))
+        self.windows.append(Candidate(0x30, "", 42, "Candata.exe", False))
+        self.facts[0x30] = (True, windows.MENU_CLASS, 0)
+        self.assertEqual(self.ui.hwnd(windows.COLUMN_MENU), 0x30)
+        self.windows.append(Candidate(0x31, "", 42, "Candata.exe", False))
+        self.facts[0x31] = (True, windows.MENU_CLASS, 0)
+        with self.assertRaisesRegex(ImporterError, "2 menus open"):
+            self.ui.menu_hwnd()
+
+    def test_controls_are_resolved_once_and_read(self):
+        ok = self.ui.control("ok_button")
+        self.assertIs(self.ui.control("ok_button"), ok)
+        self.assertEqual(self.ui.read("file_name", windows._text), "C:\\x.xlsx")
+        self.assertEqual(windows._text(ok), "OK")
+
+    def test_a_read_that_fails_twice_is_an_importer_error(self):
+        def broken(ctrl):
+            raise RuntimeError("COM error")
+
+        with self.assertRaisesRegex(ImporterError, "cannot read file_name: COM error"):
+            self.ui.read("file_name", broken)
+
+    def test_a_read_that_fails_once_is_retried_with_a_fresh_control(self):
+        calls = []
+
+        def flaky(ctrl):
+            calls.append(ctrl)
+            if len(calls) == 1:
+                raise RuntimeError("stale")
+            return "read"
+
+        self.assertEqual(self.ui.read("file_name", flaky), "read")
+
+
+class WindowHelpersTests(unittest.TestCase):
+    def test_candata_windows_are_its_visible_restored_ones(self):
+        listed = [
+            CANDATA,
+            Candidate(0x20, "Hidden", 42, "Candata.exe", False),
+            Candidate(0x30, "Minimized", 42, "Candata.exe", True),
+            Candidate(0x40, "Notes", 7, "notepad.exe", False),
+        ]
+        visible = {0x10: True, 0x20: False, 0x30: True, 0x40: True}
+        with (
+            patch.object(windows, "enumerate_windows", lambda: listed),
+            patch.object(windows, "window_facts", lambda h: (visible[h], "X", 0)),
+        ):
+            self.assertEqual(windows.candata_windows(42), [WindowId(0x10, "Candata")])
+            self.assertIn("hwnd=0x10 class='X' visible=True owner=0x0", windows.describe(0x10))
+
+    def test_save_screenshot_reports_whether_it_worked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "shots" / "p.png"
+            taken = []
+            fake = SimpleNamespace(screenshot=taken.append)
+            with patch.dict(sys.modules, {"pyautogui": fake}):
+                self.assertTrue(windows.save_screenshot(path, say=lambda m: None))
+            self.assertEqual(taken, [str(path)])
+
+            def fail(name):
+                raise OSError("no display")
+
+            said = []
+            with patch.dict(sys.modules, {"pyautogui": SimpleNamespace(screenshot=fail)}):
+                self.assertFalse(windows.save_screenshot(path, say=said.append))
+            self.assertIn("no display", said[0])
+
+    def test_read_value_falls_back_to_the_window_text(self):
+        class NoValue(Ctrl):
+            def get_value(self):
+                raise RuntimeError("no ValuePattern")
+
+        box = NoValue("", "Edit", value="shown")
+        self.assertEqual(windows._read_value(windows.PywinautoView(box)), "shown")
+
+    def test_the_candidate_list_can_be_a_window_of_its_own(self):
+        item = Ctrl("USD", "ListItem")
+        popup = Ctrl("", "Pane", [Ctrl("", "List", [item])])
+        listed = [
+            Candidate(0x50, "", 42, "Candata.exe", False),
+            Candidate(0x60, "", 7, "notepad.exe", False),
+        ]
+        box = windows.PywinautoView(Ctrl("", "Edit"))
+        with (
+            patch.dict(sys.modules, {"pywinauto": fake_pywinauto({0x50: popup})}),
+            patch.object(windows, "enumerate_windows", lambda: listed),
+        ):
+            (found,) = windows.find_candidate_list("uia", 42, box)
+        self.assertEqual(found.name, "USD")
+
+    def test_no_candidate_list_anywhere(self):
+        box = windows.PywinautoView(Ctrl("", "Edit"))
+        with (
+            patch.dict(sys.modules, {"pywinauto": fake_pywinauto({})}),
+            patch.object(windows, "enumerate_windows", list),
+        ):
+            self.assertEqual(windows.find_candidate_list("uia", 42, box), [])
+
+
+@unittest.skipUnless(sys.platform == "win32", "real Win32 calls")
+class RealWin32Tests(unittest.TestCase):
+    def test_window_facts_of_no_window(self):
+        self.assertEqual(windows.window_facts(0), (False, "", 0))
+        self.assertFalse(windows.is_visible(0))
 
 
 if __name__ == "__main__":
