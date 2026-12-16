@@ -186,12 +186,12 @@ def fill(settings: dict, shipment: Path) -> int:
         print(e, file=sys.stderr)
         return EXIT_SETTINGS
     try:
-        loaded = filler.load_shipment(output_dir)
+        loaded, xlsx_sha256 = filler.load_shipment(output_dir)
     except filler.FillInputError as e:
         print(e, file=sys.stderr)
         return EXIT_NEEDS_PERSON
-    plan = filler.plan_fields(loaded, field_config)
     try:
+        plan = filler.plan_fields(loaded, field_config)
         filler.check_ready(field_config, import_config, plan)
     except filler.FillSettingsError as e:
         print(e, file=sys.stderr)
@@ -213,15 +213,33 @@ def fill(settings: dict, shipment: Path) -> int:
     except (AlreadyRunning, windows.CandataNotFound) as e:
         print(e, file=sys.stderr)
         return EXIT_NEEDS_PERSON
+    started = dt.datetime.now()
+
+    def log_text(result: "filler.FillResult") -> str:
+        return filler.fill_log(shipment.name, loaded, plan, result, started)
+
     with guard:
-        result = filler.run_fill(loaded, field_config, output_dir / filler.XLSX_FILE, guard, steps)
-    log = filler.write_fill_log(
-        output_dir, filler.fill_log(shipment.name, loaded, plan, result, dt.datetime.now())
-    )
+        # The log is rewritten as the run goes, so an interrupted run reads as unfinished.
+        result = filler.run_fill(
+            loaded,
+            field_config,
+            output_dir / filler.XLSX_FILE,
+            xlsx_sha256,
+            guard,
+            steps,
+            progress=lambda so_far: filler.write_fill_log(output_dir, log_text(so_far)),
+        )
     print(f"stopped: {result.stopped}" if result.stopped else "done: stopped before submission")
     manual = [f.name for f in plan if result.fields.get(f.name) == filler.TYPE_BY_HAND]
     if manual:
         print("type by hand: " + ", ".join(manual))
+    try:
+        log = filler.write_fill_log(output_dir, log_text(result))
+    except OSError as e:
+        # Never lose the report of what was done to Candata.
+        print(f"could not write {output_dir / filler.FILL_LOG} ({e}); the log:", file=sys.stderr)
+        print(log_text(result), file=sys.stderr)
+        return EXIT_NEEDS_PERSON
     print(f"Candata was not saved or submitted; see {log}")
     return EXIT_NEEDS_PERSON if result.stopped else 0
 

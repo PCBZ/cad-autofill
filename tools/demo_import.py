@@ -178,9 +178,9 @@ def main(argv=None) -> int:
             check_popups = popup_check(
                 guard,
                 target.pid,
-                ui.titles,
                 settings.get("rpa", {}).get("expected_windows", []),
                 screenshots / "demo_import_popup.png",
+                import_titles=ui.titles,
             )
 
             try:

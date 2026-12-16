@@ -96,6 +96,18 @@ class ImportSettingsTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "skip_top_rows"):
                 _import_settings(self.settings(bad), self.CONFIG)
 
+    def test_a_missing_or_malformed_column_mapping_is_a_config_error(self):
+        for bad in (
+            {},
+            {"meta": {}},
+            {"meta": {"column_mapping": 5}},
+            {"meta": {"column_mapping": []}},
+            {"meta": {"column_mapping": ["A", " "]}},
+            {"meta": {"column_mapping": ["A", 2]}},
+        ):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "column_mapping"):
+                _import_settings(self.settings(1), bad)
+
 
 class ControlLookupTests(unittest.TestCase):
     def test_a_control_that_cannot_be_found_is_an_importer_error(self):

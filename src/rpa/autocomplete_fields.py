@@ -68,6 +68,7 @@ def fill_autocomplete_field(
     chunk_size: int = 8,
     candidate_wait_seconds: float = 5,
     wait_seconds: float = 10,
+    check_popups: Callable[[], None] = lambda: None,
 ) -> str:
     """Fill one autocomplete field and verify it by reading it back.
 
@@ -75,10 +76,17 @@ def fill_autocomplete_field(
     untouched). Raises `FillError` on anything that should stop the run: the
     field not an autocomplete field or not `"verified"`, not exactly one
     control, a box that already holds a different value, no exact candidate
-    match (or more than one), Esc pressed mid-type, or a read-back mismatch.
+    match (or more than one), or a read-back mismatch. Raises `StopRun` (via
+    `guard`) for Esc, Candata losing focus, or `check_popups` finding an
+    unexpected window: all three are checked before every click, select-all,
+    typed chunk and candidate selection, and on every poll of the waits.
     """
-    guard.check()
-    guard.check_focus()
+
+    def tick() -> None:
+        guard.check_focus()  # also checks the stop signal
+        check_popups()
+
+    tick()
 
     if field.get("type") != AUTOCOMPLETE_FIELD_TYPE:
         raise FillError(f"{field_name}: not an autocomplete field, out of scope here")
@@ -103,16 +111,17 @@ def fill_autocomplete_field(
         )
 
     escaped = escape_for_type_keys(text)
+    tick()
     actions.click_input(control)
-    guard.check()
+    tick()
     actions.select_all(control)
-    guard.check()
     for chunk in chunk_keys(escaped, chunk_size):
+        tick()
         actions.type_keys(control, chunk)
-        guard.check()
+    tick()
 
     candidates = guard.wait_until(
-        lambda: actions.list_candidates(control) or None,
+        lambda: (tick(), actions.list_candidates(control) or None)[-1],
         timeout=candidate_wait_seconds,
         what=f"{field_name} candidate list",
     )
@@ -122,12 +131,12 @@ def fill_autocomplete_field(
     if len(exact) > 1:
         raise FillError(f"{field_name}: more than one exact candidate match for {text!r}")
 
-    guard.check_focus()
+    tick()
     actions.select_candidate(exact[0])
-    guard.check()
+    tick()
 
     read_back = guard.wait_until(
-        lambda: actions.read_value(control) or None,
+        lambda: (tick(), actions.read_value(control) or None)[-1],
         timeout=wait_seconds,
         what=f"{field_name} read-back",
     )

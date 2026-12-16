@@ -3,13 +3,14 @@ actions, the person's answers), no pywinauto, no real clicks or keys."""
 
 import datetime as dt
 import json
-import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from src import fill
+from pydantic import ValidationError
+
+from src import fill, handoff
 from src.fill import (
     EMPTY,
     FAILED,
@@ -27,7 +28,7 @@ from src.fill import (
 )
 from src.rpa.autocomplete_fields import AutocompleteActions
 from src.rpa.importer import ImporterError
-from src.rpa.safety import SafetyGuard
+from src.rpa.safety import SafetyGuard, StopRun
 from src.rpa.text_fields import FieldActions
 from src.schema import Shipment
 
@@ -159,39 +160,74 @@ def guard() -> SafetyGuard:
 
 
 class Run:
-    """run_fill against a FakeCandata, with the person's answers and an import result."""
+    """run_fill against a FakeCandata, with the person's answers, a popup check and an
+    import result. `after_ok` raises `imported` (an exception) after calling on_ok."""
 
-    def __init__(self, candata=None, *, answers=None, imported=2, bring=None):
+    def __init__(
+        self, candata=None, *, answers=None, imported=2, bring=None, popups=None, after_ok=False
+    ):
         self.candata = candata or FakeCandata()
         self.answers = iter(answers or ["go", "go", "go"])
         self.said: list[str] = []
         self.imports: list[tuple] = []
         self.imported = imported
+        self.after_ok = after_ok
         self.guard = guard()
         self.bring = bring
+        self.popups = popups
+        self.popup_stages: list[str] = []
+        self.popup_checks = 0
+        self.progress: list[fill.FillResult] = []
+        self._tmp = tempfile.TemporaryDirectory()
+        self.xlsx = Path(self._tmp.name) / fill.XLSX_FILE
+        self.xlsx.write_bytes(b"xlsx")
+        self.xlsx_sha256 = handoff.sha256(self.xlsx)
 
-    def import_lines(self, xlsx, rows, total):
+    def import_lines(self, xlsx, rows, total, on_ok):
         self.imports.append((xlsx, rows, total))
         if isinstance(self.imported, Exception):
+            if self.after_ok:
+                on_ok()
             raise self.imported
+        on_ok()
         return self.imported
+
+    def popup_check(self, stage):
+        self.popup_stages.append(stage)
+
+        def check():
+            self.popup_checks += 1
+            if self.popups:
+                self.popups(stage, self.popup_checks)
+
+        return check
 
     def bring_to_front(self):
         if self.bring:
             self.bring(self.guard)
         return self.candata.root
 
-    def __call__(self, ship=None, config=FIELD_CONFIG):
+    def __call__(self, ship=None, config=FIELD_CONFIG, progress=None):
         steps = Steps(
             say=self.said.append,
             confirm=lambda prompt: next(self.answers),
             bring_to_front=self.bring_to_front,
+            popup_check=self.popup_check,
             text_actions=self.candata.text_actions,
             autocomplete_actions=self.candata.autocomplete_actions,
             import_lines=self.import_lines,
             wait_seconds=0.01,
         )
-        return run_fill(ship or shipment(), config, Path("x.xlsx"), self.guard, steps)
+        return run_fill(
+            ship or shipment(),
+            config,
+            self.xlsx,
+            self.xlsx_sha256,
+            self.guard,
+            steps,
+            progress=progress
+            or (lambda result: self.progress.append(result.model_copy(deep=True))),
+        )
 
 
 class PlanTests(unittest.TestCase):
@@ -239,7 +275,7 @@ class CheckReadyTests(unittest.TestCase):
         self.check(self.config(shipper={"status": "draft"}))
 
     def test_an_unknown_screen_is_refused(self):
-        with self.assertRaisesRegex(FillSettingsError, "unknown screen"):
+        with self.assertRaisesRegex(FillSettingsError, "packages has screen 'parties'"):
             self.check(self.config(packages={"screen": "parties"}))
 
     def test_the_import_controls_must_be_confirmed(self):
@@ -253,16 +289,20 @@ class LoadShipmentTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
 
-    def write(self, data=None, *, xlsx=True):
+    def write(self, data=None, *, xlsx=True, manifest=True):
         path = self.dir / fill.SHIPMENT_FILE
         path.write_text(json.dumps(data or shipment_data()), encoding="utf-8")
         if xlsx:
             (self.dir / fill.XLSX_FILE).write_bytes(b"xlsx")
+        if xlsx and manifest:
+            handoff.write_manifest(self.dir)
         return path
 
     def test_a_finished_extract_loads(self):
         self.write()
-        self.assertEqual(len(load_shipment(self.dir).lines), 2)
+        loaded, xlsx_sha256 = load_shipment(self.dir)
+        self.assertEqual(len(loaded.lines), 2)
+        self.assertEqual(xlsx_sha256, handoff.sha256(self.dir / fill.XLSX_FILE))
 
     def test_no_shipment_json(self):
         with self.assertRaisesRegex(FillInputError, "run `python main.py extract` first"):
@@ -295,17 +335,36 @@ class LoadShipmentTests(unittest.TestCase):
         with self.assertRaisesRegex(FillInputError, "no invoice lines"):
             load_shipment(self.dir)
 
+    def test_no_manifest(self):
+        self.write(manifest=False)
+        with self.assertRaisesRegex(FillInputError, "fill_manifest.json does not exist"):
+            load_shipment(self.dir)
+
     def test_no_xlsx(self):
-        self.write(xlsx=False)
+        self.write()
+        (self.dir / fill.XLSX_FILE).unlink()
         with self.assertRaisesRegex(FillInputError, "invoice_lines.xlsx does not exist"):
             load_shipment(self.dir)
 
-    def test_an_xlsx_older_than_the_shipment(self):
-        path = self.write()
-        xlsx = self.dir / fill.XLSX_FILE
-        os.utime(xlsx, (path.stat().st_mtime - 60,) * 2)
-        with self.assertRaisesRegex(FillInputError, "older than shipment.json"):
+    def test_an_xlsx_from_another_extract_run(self):
+        self.write()
+        (self.dir / fill.XLSX_FILE).write_bytes(b"other lines")
+        with self.assertRaisesRegex(FillInputError, "invoice_lines.xlsx does not match"):
             load_shipment(self.dir)
+
+    def test_a_shipment_json_from_another_extract_run(self):
+        self.write()
+        data = shipment_data(bl_number="EXAMPLE0000009")
+        (self.dir / fill.SHIPMENT_FILE).write_text(json.dumps(data), encoding="utf-8")
+        with self.assertRaisesRegex(FillInputError, "shipment.json does not match"):
+            load_shipment(self.dir)
+
+    def test_a_broken_manifest(self):
+        self.write()
+        for text in ("{not json", "[]", '{"format": 9, "files": {}}'):
+            (self.dir / handoff.MANIFEST).write_text(text, encoding="utf-8")
+            with self.assertRaises(FillInputError):
+                load_shipment(self.dir)
 
     def test_the_xlsx_name_is_the_one_extract_writes(self):
         from src import excel_writer
@@ -335,7 +394,7 @@ class RunFillTests(unittest.TestCase):
         self.assertEqual(run.candata.text["Currency"], "USD")
         self.assertNotIn("Shipper", run.candata.text)  # typed by hand
         self.assertNotIn("ETA Date", run.candata.text)
-        self.assertEqual(run.imports, [(Path("x.xlsx"), 2, 3.25)])
+        self.assertEqual(run.imports, [(run.xlsx, 2, 3.25)])
         self.assertEqual(result.imported, 2)
 
     def test_asks_for_each_screen_with_the_warning(self):
@@ -395,6 +454,89 @@ class RunFillTests(unittest.TestCase):
         self.assertEqual(result.stopped, "header: unexpected error OSError: COM error")
         self.assertEqual(result.fields["bl_number"], FAILED)
 
+    def test_an_empty_field_is_never_touched_so_its_status_does_not_matter(self):
+        config = {name: dict(spec) for name, spec in FIELD_CONFIG.items()}
+        config["currency"]["status"] = "draft"
+        run = Run()
+        result = run(shipment(currency=None), config)
+        self.assertIsNone(result.stopped)
+        self.assertEqual(result.fields["currency"], EMPTY)
+        self.assertNotIn("Currency", run.candata.text)
+
+    def test_each_stage_takes_its_own_popup_baseline(self):
+        run = Run()
+        run()
+        self.assertEqual(run.popup_stages, ["header", "cci", "import"])
+
+    def test_an_unexpected_window_mid_field_stops_the_run(self):
+        def popups(stage, count):
+            if stage == "cci":
+                raise StopRun("unexpected window 'Error' (hwnd=0x9)")
+
+        run = Run(popups=popups)
+        result = run()
+        self.assertEqual(result.stopped, "cci: unexpected window 'Error' (hwnd=0x9)")
+        self.assertEqual(result.fields["bl_number"], FILLED)
+        self.assertEqual(result.fields["packages"], NOT_REACHED)
+        self.assertNotIn("Count", run.candata.text)
+
+    def test_the_popup_check_runs_before_every_action_of_a_field(self):
+        run = Run()
+        run(shipment(carrier_code=None, packages=None, currency=None))
+        # header and cci: one check when the stage starts, plus several per typed field
+        # (only bl_number is typed); import: one.
+        self.assertGreaterEqual(run.popup_checks, 2 + 5 + 1)
+
+    def test_focus_lost_mid_type_stops_before_the_next_chunk(self):
+        pids = iter([1] * 6 + [2] * 50)
+        run = Run()
+        run.guard._get_foreground_pid = lambda: next(pids)
+        result = run(shipment(bl_number="EXAMPLE0000001EXAMPLE0000001"))
+        self.assertIn("lost focus", result.stopped)
+        self.assertEqual(result.fields["bl_number"], FAILED)
+        self.assertLess(len(run.candata.text.get("Bill of Lading", "")), 28)
+
+    def test_an_xlsx_changed_after_fill_started_is_not_imported(self):
+        run = Run(bring=None)
+        run.xlsx_sha256 = "0" * 64
+        result = run()
+        self.assertIn("import: ", result.stopped)
+        self.assertIn("changed since fill started", result.stopped)
+        self.assertEqual(run.imports, [])
+        self.assertFalse(result.import_attempted)
+
+    def test_a_check_failing_after_import_ok_is_remembered(self):
+        run = Run(imported=ImporterError("Total Amount is 3.00"), after_ok=True)
+        result = run()
+        self.assertTrue(result.import_attempted)
+        self.assertIsNone(result.imported)
+
+    def test_progress_is_reported_before_the_first_stage_and_after_each_step(self):
+        run = Run()
+        result = run()
+        self.assertTrue(
+            all(f == NOT_REACHED or f == TYPE_BY_HAND for f in run.progress[0].fields.values())
+        )
+        self.assertFalse(any(p.finished for p in run.progress))
+        self.assertEqual(run.progress[-1].imported, 2)
+        self.assertTrue(result.finished)
+
+    def test_a_log_that_cannot_be_written_stops_before_candata_is_touched(self):
+        def progress(result):
+            raise OSError("disk full")
+
+        run = Run()
+        result = run(progress=progress)
+        self.assertEqual(result.stopped, ": unexpected error OSError: disk full")
+        self.assertEqual(run.popup_stages, [])
+        self.assertEqual(run.candata.typed, [])
+
+    def test_a_typed_outcome_is_checked(self):
+        with self.assertRaises(ValidationError):
+            fill.FillResult(fields={"bl_number": "done"})
+        with self.assertRaises(ValidationError):
+            fill.PlannedField(name="x", screen="parties", how=fill.TEXT, value=None)
+
 
 class FillLogTests(unittest.TestCase):
     NOW = dt.datetime(2026, 12, 14, 9, 30)
@@ -422,6 +564,20 @@ class FillLogTests(unittest.TestCase):
         self.assertIn("Not imported (2 lines in invoice_lines.xlsx).", text)
         self.assertIn("close it without saving", text)
 
+    def test_an_unfinished_run(self):
+        result = fill.FillResult(fields={"bl_number": FILLED})
+        text = self.log(result)
+        self.assertIn("Not finished: fill is still running, or was interrupted", text)
+        self.assertIn("| carrier_code | header | not reached |", text)
+        self.assertIn("close it without saving", text)
+
+    def test_an_import_whose_check_failed_after_ok(self):
+        result = Run(imported=ImporterError("Total Amount"), after_ok=True)()
+        text = self.log(result)
+        self.assertIn("Import OK was clicked, but the result was not verified", text)
+        self.assertIn("Do not import again", text)
+        self.assertNotIn("Not imported", text)
+
     def test_a_manual_field_with_nothing_extracted(self):
         ship = shipment(eta=None)
         text = fill_log("s", ship, plan_fields(ship, FIELD_CONFIG), Run()(ship), self.NOW)
@@ -448,6 +604,7 @@ class MainFillTests(unittest.TestCase):
         self.out.mkdir(parents=True)
         (self.out / fill.SHIPMENT_FILE).write_text(json.dumps(shipment_data()), encoding="utf-8")
         (self.out / fill.XLSX_FILE).write_bytes(b"xlsx")
+        handoff.write_manifest(self.out)
         self.settings = {
             "paths": {"output": "output"},
             "rpa": {"single_instance_lock_name": "Global\\Test"},
@@ -474,7 +631,7 @@ class MainFillTests(unittest.TestCase):
             ]
         self.field_config.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-    def run_fill(self, platform="win32", connect=None):
+    def run_fill(self, platform="win32", connect=None, write_log=None):
         import main
         from src.rpa import safety, windows
 
@@ -483,9 +640,10 @@ class MainFillTests(unittest.TestCase):
             say=lambda m: None,
             confirm=lambda p: "go",
             bring_to_front=lambda: candata.root,
+            popup_check=lambda stage: lambda: None,
             text_actions=candata.text_actions,
             autocomplete_actions=candata.autocomplete_actions,
-            import_lines=lambda xlsx, rows, total: rows,
+            import_lines=lambda xlsx, rows, total, on_ok: rows,
             wait_seconds=0.01,
         )
         with (
@@ -495,6 +653,7 @@ class MainFillTests(unittest.TestCase):
             patch.object(main.sys, "platform", platform),
             patch.object(windows, "connect", connect or (lambda *a: (guard(), steps))),
             patch.object(safety, "acquire_single_instance_lock", lambda name: 1),
+            patch.object(fill, "write_fill_log", write_log or fill.write_fill_log),
             patch("builtins.print") as printed,
         ):
             code = main.fill(self.settings, Path("inbox/ship1"))
@@ -550,6 +709,7 @@ class MainFillTests(unittest.TestCase):
                 say=lambda m: None,
                 confirm=lambda p: "go",
                 bring_to_front=lambda: None,
+                popup_check=None,
                 text_actions=None,
                 autocomplete_actions=None,
                 import_lines=None,
@@ -559,6 +719,39 @@ class MainFillTests(unittest.TestCase):
         self.assertEqual(code, 4)
         self.assertIn("stopped: header: 'esc' was pressed", printed)
         self.assertTrue((self.out / fill.FILL_LOG).exists())
+
+    def test_the_log_is_written_while_the_run_goes(self):
+        writes = []
+        real = fill.write_fill_log
+
+        def write_log(output_dir, text):
+            writes.append(text)
+            return real(output_dir, text)
+
+        code, _ = self.run_fill(write_log=write_log)
+        self.assertEqual(code, 0)
+        self.assertIn("Not finished", writes[0])
+        self.assertIn("Reached the end", writes[-1])
+        self.assertGreater(len(writes), 3)
+
+    def test_a_log_that_cannot_be_written_is_printed_instead(self):
+        real = fill.write_fill_log
+
+        def write_log(output_dir, text):
+            if "Reached the end" in text:  # only the final write fails
+                raise OSError("disk full")
+            return real(output_dir, text)
+
+        code, printed = self.run_fill(write_log=write_log)
+        self.assertEqual(code, 4)
+        self.assertIn("could not write", printed)
+        self.assertIn("# Fill log: ship1", printed)
+
+    def test_an_unpaired_xlsx_needs_a_person(self):
+        (self.out / fill.XLSX_FILE).write_bytes(b"another extract")
+        code, printed = self.run_fill()
+        self.assertEqual(code, 4)
+        self.assertIn("does not match fill_manifest.json", printed)
 
     def test_fill_does_not_need_the_inbox_folder(self):
         import main

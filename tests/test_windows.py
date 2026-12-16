@@ -87,9 +87,22 @@ def fake_pywinauto(windows_by_hwnd):
 
 
 class FindCandataTests(unittest.TestCase):
-    def find(self, candidates):
-        with patch.object(windows, "enumerate_windows", lambda: candidates):
+    def find(self, candidates, owners=None):
+        owners = owners or {}
+        with (
+            patch.object(windows, "enumerate_windows", lambda: candidates),
+            patch.object(windows, "window_facts", lambda hwnd: (True, "X", owners.get(hwnd, 0))),
+        ):
             return windows.find_candata()
+
+    def test_an_owned_dialog_listed_first_is_not_the_main_window(self):
+        importer = Candidate(0x20, "Details Importer", 42, "Candata.exe", False)
+        self.assertEqual(self.find([importer, CANDATA], owners={0x20: 0x10}), CANDATA)
+
+    def test_two_windows_that_could_be_the_main_one(self):
+        other = Candidate(0x30, "Candata - Search", 42, "Candata.exe", False)
+        with self.assertRaisesRegex(CandataNotFound, "more than one Candata window"):
+            self.find([CANDATA, other])
 
     def test_picks_the_candata_window(self):
         other = Candidate(1, "Notes", 7, "notepad.exe", False)
@@ -153,8 +166,9 @@ class ConnectTests(unittest.TestCase):
             kwargs["check_popups"]()  # only the baseline window is open: no stop
             return rows
 
+        on_ok = []
         with patch.object(windows, "import_lines", import_lines):
-            self.assertEqual(steps.import_lines(Path("x.xlsx"), 3, 9.5), 3)
+            self.assertEqual(steps.import_lines(Path("x.xlsx"), 3, 9.5, lambda: on_ok.append(1)), 3)
         (guard_, xlsx, rows, settings, kwargs) = calls[0]
         self.assertIs(guard_, guard)
         self.assertEqual((xlsx, rows), (Path("x.xlsx"), 3))
@@ -163,6 +177,22 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual(kwargs["expected_total"], 9.5)
         self.assertEqual(kwargs["dialog_wait_seconds"], 3)
         self.assertEqual(kwargs["import_wait_seconds"], 7)
+        kwargs["on_ok"]()
+        self.assertEqual(on_ok, [1])
+
+    def test_each_stage_gets_a_popup_check_with_its_own_baseline(self):
+        _, steps, _ = self.connect()
+        with patch.object(windows, "window_facts", lambda hwnd: (True, "SWT_Window0", 0)):
+            check = steps.popup_check("header")  # baseline: the main window
+        check()  # only the baseline window is open: no stop
+        later = [WindowId(0x10, "Candata"), WindowId(0x99, "Error")]
+        with (
+            patch.object(windows, "candata_windows", lambda pid: later),
+            patch.object(windows, "describe", lambda hwnd: "hwnd"),
+            patch.object(windows, "save_screenshot", lambda path, say: True),
+            self.assertRaisesRegex(StopRun, "fill_popup_header.png"),
+        ):
+            check()
 
     def test_field_actions_act_on_the_control(self):
         _, steps, _ = self.connect()
@@ -197,23 +227,49 @@ TITLES = {
 
 
 class PopupCheckTests(unittest.TestCase):
-    def test_an_unexpected_window_stops_the_run_with_a_screenshot(self):
-        open_windows = [[WindowId(1, "Candata")], [WindowId(1, "Candata"), WindowId(9, "Error")]]
-        shots, said = [], []
+    def run_check(self, later, *, saved=True, import_titles=None):
+        """A check whose baseline is the main window, run once `later` windows are
+        open too. Records the screenshots taken and what was said in self.shots and
+        self.said."""
+        open_windows = [[WindowId(1, "Candata")], [WindowId(1, "Candata"), *later]]
+        self.shots, self.said = [], []
         guard = windows.SafetyGuard(42, register=lambda *a: None, unregister=lambda h: None)
+
+        def screenshot(path, say):
+            self.shots.append(path)
+            return saved
+
         with (
             patch.object(windows, "candata_windows", lambda pid: open_windows.pop(0)),
             patch.object(windows, "window_facts", lambda hwnd: (True, "SWT_Window0", 0)),
             patch.object(windows, "describe", lambda hwnd: f"hwnd={hwnd}"),
-            patch.object(windows, "save_screenshot", lambda path, say: shots.append(path)),
+            patch.object(windows, "save_screenshot", screenshot),
         ):
             check = windows.popup_check(
-                guard, 42, TITLES, ["Candata"], Path("shots/p.png"), say=said.append
+                guard,
+                42,
+                ["Candata"],
+                Path("shots/p.png"),
+                import_titles=import_titles,
+                say=self.said.append,
             )
-            with self.assertRaisesRegex(StopRun, "unexpected window 'Error'"):
-                check()
-        self.assertEqual(shots, [Path("shots/p.png")])
-        self.assertEqual(said, ["unexpected window: hwnd=9"])
+            check()
+
+    def test_an_unexpected_window_stops_the_run_with_a_screenshot(self):
+        with self.assertRaisesRegex(StopRun, "unexpected window 'Error'.*screenshot saved"):
+            self.run_check([WindowId(9, "Error")])
+        self.assertEqual(self.shots, [Path("shots/p.png")])
+        self.assertEqual(self.said, ["unexpected window: hwnd=9"])
+
+    def test_a_failed_screenshot_is_not_reported_as_saved(self):
+        with self.assertRaisesRegex(StopRun, "could not save a screenshot to shots/p.png"):
+            self.run_check([WindowId(9, "Error")], saved=False)
+
+    def test_the_import_dialogs_pass_only_in_the_import_stage(self):
+        importer = WindowId(9, "Details Importer")
+        self.run_check([importer], import_titles=TITLES)  # no stop
+        with self.assertRaises(StopRun):
+            self.run_check([importer])
 
 
 class ImportActionsTests(unittest.TestCase):

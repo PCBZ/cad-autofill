@@ -192,6 +192,8 @@ class PopupPolicy:
 
     Hidden windows are left out by the caller's window list, not trusted: one that
     becomes visible later is judged then, even if it existed at the start.
+
+    A stage without the import dialogs passes None for their titles.
     """
 
     def __init__(
@@ -199,8 +201,8 @@ class PopupPolicy:
         baseline_hwnds: set[int],
         allowed_titles: set[str],
         *,
-        importer_title: str,
-        file_dialog_title: str,
+        importer_title: str | None,
+        file_dialog_title: str | None,
         single_use_titles: set[str],
         facts=window_facts,
     ):
@@ -214,9 +216,13 @@ class PopupPolicy:
 
     def unexpected(self, current: list[WindowId]) -> list[WindowId]:
         title_counts = Counter(w.title for w in current)
-        file_dialog = [w.hwnd for w in current if w.title == self.file_dialog_title]
+        file_dialog = [
+            w.hwnd
+            for w in current
+            if self.file_dialog_title is not None and w.title == self.file_dialog_title
+        ]
         file_dialog_hwnd = file_dialog[0] if len(file_dialog) == 1 else None
-        importer_open = title_counts[self.importer_title] > 0
+        importer_open = self.importer_title is not None and title_counts[self.importer_title] > 0
         return [
             w
             for w in current
@@ -387,10 +393,20 @@ def import_settings(settings: dict, config: dict) -> ImportSettings:
             f"config/settings.toml [import].skip_top_rows must be a whole number "
             f"(0 or more), not {skip!r}"
         )
+    mapping = config.get("meta", {}).get("column_mapping")
+    if (
+        not isinstance(mapping, list)
+        or not mapping
+        or not all(isinstance(option, str) and option.strip() for option in mapping)
+    ):
+        raise ConfigError(
+            "config/import_controls.toml [meta].column_mapping must be a list of "
+            f"Candata column options (non-empty text), not {mapping!r}"
+        )
     return ImportSettings(
         skip_top_rows=skip,
         defaults=tuple((field, str(section[field])) for field in IMPORT_DEFAULT_FIELDS),
-        column_mapping=tuple(config["meta"]["column_mapping"]),
+        column_mapping=tuple(mapping),
     )
 
 
@@ -403,9 +419,9 @@ def candata_windows(pid: int) -> list[WindowId]:
     ]
 
 
-def save_screenshot(path: Path, *, say: Callable[[str], None] = print) -> None:
-    """Never in the way of the stop it illustrates: a screenshot that cannot be saved
-    is reported, and the run still stops."""
+def save_screenshot(path: Path, *, say: Callable[[str], None] = print) -> bool:
+    """Whether the screenshot was saved. Never in the way of the stop it illustrates:
+    a screenshot that cannot be saved is reported, and the run still stops."""
     try:
         import pyautogui
 
@@ -413,26 +429,30 @@ def save_screenshot(path: Path, *, say: Callable[[str], None] = print) -> None:
         pyautogui.screenshot(str(path))
     except Exception as exc:
         say(f"Could not save the screenshot to {path}: {exc}")
+        return False
+    return True
 
 
 def popup_check(
     guard: SafetyGuard,
     pid: int,
-    titles: dict[str, str],
     expected_windows: list[str],
     screenshot_path: Path,
     *,
+    import_titles: dict[str, str] | None = None,
     say: Callable[[str], None] = print,
 ) -> Callable[[], None]:
-    """`check_popups` for `import_lines`: stops the run, with a screenshot, for any of
-    Candata's windows the `PopupPolicy` rejects. The windows open when this is called
-    are the baseline."""
+    """`check_popups` for the fillers and `import_lines`: stops the run, with a
+    screenshot, for any of Candata's windows the `PopupPolicy` rejects. The windows
+    open when this is called are the baseline. `import_titles` (CandataUI.titles)
+    also allows the import's own dialogs; leave it out for the field stages."""
+    titles = import_titles or {}
     policy = PopupPolicy(
         {w.hwnd for w in candata_windows(pid)},
         set(expected_windows) | set(titles.values()),
-        importer_title=titles[IMPORTER],
-        file_dialog_title=titles[FILE_DIALOG],
-        single_use_titles={titles[IMPORTER], titles[FILE_DIALOG]},
+        importer_title=titles.get(IMPORTER),
+        file_dialog_title=titles.get(FILE_DIALOG),
+        single_use_titles={titles[k] for k in (IMPORTER, FILE_DIALOG) if k in titles},
         facts=window_facts,
     )
 
@@ -457,13 +477,23 @@ def popup_check(
 def find_candata(process: str = CANDATA_PROCESS):
     """Candata's main window, picked the way the dry-run tools pick it by default
     (any titled window of a process whose exe matches `process`, restored ones
-    first). Raises `CandataNotFound` if there is none, or it is minimized."""
+    first), leaving out owned windows: Details Importer and other dialogs are owned
+    by the main window, which itself has no owner. Raises `CandataNotFound` if there
+    is none, if it is minimized, or if more than one window could be it."""
     args = SimpleNamespace(handle=None, title=".", process=process)
-    target, _ = pick_target(args, enumerate_windows())
+    unowned = [c for c in enumerate_windows() if window_facts(c.hwnd)[2] == 0]
+    target, others = pick_target(args, unowned)
     if target is None:
         raise CandataNotFound(f"no Candata window found (process /{process}/): start Candata")
     if target.minimized:
         raise CandataNotFound("the Candata window is minimized: restore it and run fill again")
+    rivals = [c for c in others if c.pid == target.pid and not c.minimized]
+    if rivals:
+        titles = ", ".join(repr(c.title) for c in [target, *rivals])
+        raise CandataNotFound(
+            f"more than one Candata window could be the main one ({titles}): close the "
+            "others and run fill again"
+        )
     return target
 
 
@@ -497,14 +527,24 @@ def connect(
         guard.check_focus()
         return main_root()
 
-    def run_import(xlsx: Path, expected_rows: int, expected_total: float | None) -> int:
+    expected_windows = settings.get("rpa", {}).get("expected_windows", [])
+    screenshots = output_dir / "screenshots"
+
+    def stage_popup_check(stage: str) -> Callable[[], None]:
+        return popup_check(
+            guard, target.pid, expected_windows, screenshots / f"fill_popup_{stage}.png", say=say
+        )
+
+    def run_import(
+        xlsx: Path, expected_rows: int, expected_total: float | None, on_ok: Callable[[], None]
+    ) -> int:
         ui = CandataUI(pywinauto, import_config, main_root(), target.pid, backend)
         check_popups = popup_check(
             guard,
             target.pid,
-            ui.titles,
-            settings.get("rpa", {}).get("expected_windows", []),
-            output_dir / "screenshots" / "fill_popup.png",
+            expected_windows,
+            screenshots / "fill_popup_import.png",
+            import_titles=ui.titles,
             say=say,
         )
         return import_lines(
@@ -517,12 +557,14 @@ def connect(
             dialog_wait_seconds=control_wait,
             import_wait_seconds=import_wait,
             check_popups=check_popups,
+            on_ok=on_ok,
         )
 
     steps = Steps(
         say=say,
         confirm=confirm,
         bring_to_front=bring_to_front,
+        popup_check=stage_popup_check,
         text_actions=lambda name: text_field_actions(),
         autocomplete_actions=lambda name: autocomplete_actions(backend, target.pid),
         import_lines=run_import,
