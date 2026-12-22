@@ -9,7 +9,7 @@
 shared:
   rules: |-
     Rules:
-    - Copy each value exactly as printed. If the document does not give a field, use "" and no page.
+    - Copy each value exactly as printed. If the document does not give a field, use "" and page 0.
     - For every value, give the page number it is on (pages are marked "=== page N ===").
     - Dates: write them as YYYY-MM-DD (an arrival time may be YYYY-MM-DDTHH:MM).
     - Numbers (packages, weights, quantities, prices, amounts, totals): a JSON number, without
@@ -39,7 +39,7 @@ bl:
     - gross_weight: a number in kg;
     - vessel_voyage: vessel name and voyage number as printed;
     - container: container numbers, comma-separated.
-    A field the document does not give is {"value": "", "page": null}.
+    A field the document does not give is {"value": "", "page": 0}.
 
     Example answer (made-up values that show the form only; never copy them):
     {"bl_number": {"value": "EXAMPLE0000001", "page": 1},
@@ -76,7 +76,7 @@ ci:
     - incoterms: the term as printed (FOB, CIF, EXW, ...), with its place if printed;
     - invoice_total: a number, the grand total of the invoice;
     - bl_number, consignee: only if the invoice prints them, otherwise "".
-    A field the document does not give is {"value": "", "page": null}.
+    A field the document does not give is {"value": "", "page": 0}.
 
     Example answer (made-up values that show the form only; never copy them):
     {"invoice_number": {"value": "EX-INV-0001", "page": 1},
@@ -86,7 +86,7 @@ ci:
      "currency": {"value": "USD", "page": 1},
      "incoterms": {"value": "FOB Example Port A", "page": 1},
      "invoice_total": {"value": 1234.5, "page": 2},
-     "bl_number": {"value": "", "page": null},
+     "bl_number": {"value": "", "page": 0},
      "consignee": {"value": "Example Importer Inc.", "page": 1}}
 
 ci_lines:
@@ -139,7 +139,7 @@ emf:
     - port_of_entry: the port code or name as printed;
     - eta: YYYY-MM-DD, or YYYY-MM-DDTHH:MM when a time is given;
     - bl_number: text; packages and gross_weight (kg): numbers.
-    A field the document does not give is {"value": "", "page": null}.
+    A field the document does not give is {"value": "", "page": 0}.
 
     Example answer (made-up values that show the form only; never copy them):
     {"cargo_control_number": {"value": "EXMP0000000001", "page": 1},
@@ -148,7 +148,7 @@ emf:
      "eta": {"value": "2000-01-31T08:00", "page": 1},
      "bl_number": {"value": "EXAMPLE0000001", "page": 1},
      "packages": {"value": 12, "page": 1},
-     "gross_weight": {"value": "", "page": null}}
+     "gross_weight": {"value": "", "page": 0}}
 
 reconciler:
   description: |-

@@ -329,7 +329,7 @@ def _record_usage(crew: Crew) -> None:
 
 
 def _field(reading: Reading, source: SpecialistDocument) -> HeaderField:
-    return HeaderField(value=reading.value, source=source, page=reading.page)
+    return HeaderField(value=reading.value, source=source, page=reading.page or None)
 
 
 def build_shipment(
@@ -358,7 +358,7 @@ def build_shipment(
             value=given[source].value if source in given else "",
             source=source,
             found={doc: r.value for doc, r in given.items()},
-            page=given[source].page if source in given else None,
+            page=(given[source].page or None) if source in given else None,
         )
     return Shipment(
         header=Header(**header),

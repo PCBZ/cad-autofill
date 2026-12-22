@@ -18,8 +18,12 @@ SpecialistDocument = Literal["bl", "ci", "emf"]
 class Reading(Strict):
     """One value as printed on one document. "" means the document does not give it."""
 
+    # The docstring above goes to the model in the schema; this comment does not.
+    # page 0 means no page, not None: a nullable field is one more union in the
+    # structured-output schema, and the model allows at most 16 per schema (#80).
+    # `value` is already one, so a None page made BLReading 20 and CIReading 18.
     value: Scalar = ""
-    page: int | None = Field(default=None, ge=1)
+    page: int = Field(default=0, ge=0)
 
 
 class BLReading(Strict):
