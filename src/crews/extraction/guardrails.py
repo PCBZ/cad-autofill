@@ -58,12 +58,12 @@ def check_pages(model: BaseModel, pages: int) -> list[str]:
     """Every value needs the page it is on, and the page must exist. "" needs no page."""
     given = {name: r for name, r in _readings(model).items() if r.value != ""}
     no_page = [
-        f"{name}: give the page this value is on" for name, r in given.items() if r.page is None
+        f"{name}: give the page this value is on" for name, r in given.items() if r.page == 0
     ]
     past_the_end = [
         f"{name}: page {r.page}, but the document has {pages} page(s)"
         for name, r in given.items()
-        if r.page is not None and r.page > pages
+        if r.page > pages
     ]
     return no_page + past_the_end
 

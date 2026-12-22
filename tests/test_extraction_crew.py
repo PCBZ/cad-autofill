@@ -296,8 +296,8 @@ class GuardrailTests(unittest.TestCase):
         self.assertIn("page 5", self.ci_problems(invoice_number=r("INV-1", 5))[0])
 
     def test_a_value_needs_its_page(self):
-        self.assertIn("give the page", self.ci_problems(invoice_number=r("INV-1", None))[0])
-        self.assertEqual(self.ci_problems(bl_number=r("", None)), [])  # "" needs no page
+        self.assertIn("give the page", self.ci_problems(invoice_number=r("INV-1", 0))[0])
+        self.assertEqual(self.ci_problems(bl_number=r("", 0)), [])  # "" needs no page
 
     def test_eta_may_have_a_time(self):
         from src.crews.extraction.guardrails import check_date
@@ -537,7 +537,7 @@ class CrewRunTests(unittest.TestCase):
     def test_expected_output_reaches_the_model_unchanged(self):
         llm = fake_llm()
         self.extract(llm)
-        self.assertIn('{\\"value\\": \\"\\", \\"page\\": null}', llm.prompts["bl"][0])
+        self.assertIn('{\\"value\\": \\"\\", \\"page\\": 0}', llm.prompts["bl"][0])
 
     def test_answers_that_keep_failing_stop_for_a_person(self):
         from src.flow import ExtractionError
@@ -581,6 +581,28 @@ class ConfigTests(unittest.TestCase):
         for name, model in {**models, "reconciler": Reconciled}.items():
             _, example = tasks[name]["expected_output"].split("never copy them):\n")
             model.model_validate_json(example)  # raises if the example is out of date
+
+    def test_every_output_model_stays_within_the_union_limit(self):
+        # Anthropic rejects a structured-output schema with more than 16 union-typed
+        # parameters (anyOf or a list of types), counted with $refs inlined (#80).
+        from src.crews.extraction.crew import SPECIALISTS
+        from src.crews.extraction.outputs import Reconciled
+
+        def unions(node, defs) -> int:
+            if isinstance(node, list):
+                return sum(unions(item, defs) for item in node)
+            if not isinstance(node, dict):
+                return 0
+            if "$ref" in node:
+                return unions(defs[node["$ref"].rsplit("/", 1)[-1]], defs)
+            own = "anyOf" in node or isinstance(node.get("type"), list)
+            return own + sum(unions(v, defs) for k, v in node.items() if k != "$defs")
+
+        models = {name: model for name, (_, model, _) in SPECIALISTS.items()}
+        for name, model in {**models, "reconciler": Reconciled}.items():
+            schema = model.model_json_schema()
+            count = unions(schema, schema.get("$defs", {}))
+            self.assertLessEqual(count, 16, f"{name}: {count} union-typed parameters")
 
     def test_the_fingerprint_covers_the_pdfs_the_prompts_and_the_model(self):
         from src.crews.extraction.crew import CONFIG_DIR, make_fingerprint
