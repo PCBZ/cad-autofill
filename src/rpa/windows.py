@@ -16,6 +16,7 @@ dry runs on the Candata computer.
 import time
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -190,6 +191,12 @@ class PopupPolicy:
     is not let through. Anything else -- a Candata error box, the file dialog's own
     "file not found" message box -- is unexpected.
 
+    One exception is time-boxed (issue #82): once Details Importer's OK has been
+    clicked, Candata briefly shows an untitled dialog owned by its main window while
+    it imports. While `importing` is set (from just before OK until the import is
+    checked and that dialog has closed), such a window passes: no title, dialog
+    class, owner `main_hwnd`. At any other time it is unexpected like any other.
+
     Hidden windows are left out by the caller's window list, not trusted: one that
     becomes visible later is judged then, even if it existed at the start.
 
@@ -204,9 +211,12 @@ class PopupPolicy:
         importer_title: str | None,
         file_dialog_title: str | None,
         single_use_titles: set[str],
+        main_hwnd: int | None = None,
         facts=window_facts,
     ):
         self.baseline_hwnds = baseline_hwnds
+        self.main_hwnd = main_hwnd
+        self.importing = False
         self.allowed_titles = allowed_titles
         self.importer_title = importer_title
         self.file_dialog_title = file_dialog_title
@@ -235,6 +245,8 @@ class PopupPolicy:
         visible, cls, owner = self._facts(window.hwnd)
         if not visible or cls in NOT_POPUP_CLASSES:
             return True  # hidden since it was listed: judged again once shown
+        if self.importing and self._import_dialog(window, cls, owner):
+            return True
         if importer_open and cls == MENU_CLASS:
             return True
         if file_dialog_hwnd is not None and owner == file_dialog_hwnd and cls != DIALOG_CLASS:
@@ -244,6 +256,29 @@ class PopupPolicy:
         if window.title in self.single_use_titles:
             return self._first_hwnd.setdefault(window.title, window.hwnd) == window.hwnd
         return True
+
+    def _import_dialog(self, window: WindowId, cls: str, owner: int) -> bool:
+        return (
+            self.main_hwnd is not None
+            and window.title == ""
+            and cls == DIALOG_CLASS
+            and owner == self.main_hwnd
+        )
+
+    def facts(self, hwnd: int) -> tuple[bool, str, int]:
+        return self._facts(hwnd)
+
+    def import_dialogs(self, current: list[WindowId]) -> list[WindowId]:
+        """The visible windows in `current` shaped like Candata's untitled import
+        dialog (issue #82), whether or not one is allowed right now."""
+        found = []
+        for window in current:
+            if window.hwnd in self.baseline_hwnds:
+                continue
+            visible, cls, owner = self._facts(window.hwnd)
+            if visible and self._import_dialog(window, cls, owner):
+                found.append(window)
+        return found
 
 
 class CandataUI:
@@ -433,6 +468,105 @@ def save_screenshot(path: Path, *, say: Callable[[str], None] = print) -> bool:
     return True
 
 
+@dataclass
+class SeenWindow:
+    """A window `PopupCheck` saw during an import; times in seconds after OK."""
+
+    title: str
+    cls: str
+    owner: int
+    first: float
+    last: float
+    times: int = 1
+
+
+class PopupCheck:
+    """`check_popups` for the fillers and `import_lines`: stops the run, with a
+    screenshot, for any of Candata's windows the `PopupPolicy` rejects.
+
+    While an import is under way (`import_started` to `import_finished`), it also
+    notes every window it sees that was not open at the start -- title, class, owner,
+    and when it was first and last seen after OK -- for `seen_after_ok` (issue #82):
+    a short-lived window may be gone before a person can look.
+    """
+
+    def __init__(
+        self,
+        guard: SafetyGuard,
+        pid: int,
+        policy: PopupPolicy,
+        screenshot_path: Path,
+        *,
+        say: Callable[[str], None] = print,
+        clock: Callable[[], float] = time.monotonic,
+    ):
+        self.guard = guard
+        self.pid = pid
+        self.policy = policy
+        self.screenshot_path = screenshot_path
+        self._say = say
+        self._clock = clock
+        self._ok_at: float | None = None
+        self._seen: dict[int, SeenWindow] = {}
+
+    def __call__(self) -> None:
+        current = candata_windows(self.pid)
+        if self.policy.importing:
+            self._note(current)
+        bad = {w.hwnd for w in self.policy.unexpected(current)}
+        for hwnd in bad:
+            self._say(f"unexpected window: {describe(hwnd)}")
+        self.guard.check_for_unknown_windows(
+            lambda window: window.hwnd not in bad,
+            list_windows=lambda: current,
+            screenshot=lambda path: save_screenshot(Path(path), say=self._say),
+            screenshot_path=str(self.screenshot_path),
+        )
+
+    def _note(self, current: list[WindowId]) -> None:
+        after_ok = self._clock() - (self._ok_at or 0.0)
+        for window in current:
+            if window.hwnd in self.policy.baseline_hwnds:
+                continue
+            seen = self._seen.get(window.hwnd)
+            if seen is None:
+                _, cls, owner = self.policy.facts(window.hwnd)
+                self._seen[window.hwnd] = SeenWindow(window.title, cls, owner, after_ok, after_ok)
+            else:
+                seen.last = after_ok
+                seen.times += 1
+
+    def import_started(self) -> None:
+        """OK is about to be clicked: Candata's untitled import dialog may show."""
+        self._ok_at = self._clock()
+        self.policy.importing = True
+
+    def import_finished(self) -> None:
+        """The import is checked and its dialog has closed: no longer allowed."""
+        self.policy.importing = False
+
+    @property
+    def ok_clicked(self) -> bool:
+        return self._ok_at is not None
+
+    def import_dialog_open(self) -> bool:
+        return bool(self.policy.import_dialogs(candata_windows(self.pid)))
+
+    def seen_after_ok(self) -> list[str]:
+        """One line per window seen during the import, in the order first seen."""
+        lines = []
+        for hwnd, seen in self._seen.items():
+            if seen.owner == self.policy.main_hwnd:
+                owner = "the Candata main window"
+            else:
+                owner = f"{seen.owner:#x}"
+            lines.append(
+                f"hwnd={hwnd:#x} title={seen.title!r} class={seen.cls!r} owner={owner}, "
+                f"seen {seen.first:.1f}-{seen.last:.1f} s after OK ({seen.times} check(s))"
+            )
+        return lines
+
+
 def popup_check(
     guard: SafetyGuard,
     pid: int,
@@ -440,12 +574,14 @@ def popup_check(
     screenshot_path: Path,
     *,
     import_titles: dict[str, str] | None = None,
+    main_hwnd: int | None = None,
     say: Callable[[str], None] = print,
-) -> Callable[[], None]:
-    """`check_popups` for the fillers and `import_lines`: stops the run, with a
-    screenshot, for any of Candata's windows the `PopupPolicy` rejects. The windows
-    open when this is called are the baseline. `import_titles` (CandataUI.titles)
-    also allows the import's own dialogs; leave it out for the field stages."""
+    clock: Callable[[], float] = time.monotonic,
+) -> PopupCheck:
+    """A `PopupCheck` whose baseline is the windows open now. `import_titles`
+    (CandataUI.titles) also allows the import's own dialogs, and `main_hwnd`
+    (Candata's main window) its untitled dialog after OK; leave both out for the
+    field stages."""
     titles = import_titles or {}
     policy = PopupPolicy(
         {w.hwnd for w in candata_windows(pid)},
@@ -453,22 +589,83 @@ def popup_check(
         importer_title=titles.get(IMPORTER),
         file_dialog_title=titles.get(FILE_DIALOG),
         single_use_titles={titles[k] for k in (IMPORTER, FILE_DIALOG) if k in titles},
+        main_hwnd=main_hwnd,
         facts=window_facts,
     )
+    return PopupCheck(guard, pid, policy, screenshot_path, say=say, clock=clock)
 
-    def check_popups() -> None:
-        current = candata_windows(pid)
-        bad = {w.hwnd for w in policy.unexpected(current)}
-        for hwnd in bad:
-            say(f"unexpected window: {describe(hwnd)}")
-        guard.check_for_unknown_windows(
-            lambda window: window.hwnd not in bad,
-            list_windows=lambda: current,
-            screenshot=lambda path: save_screenshot(Path(path), say=say),
-            screenshot_path=str(screenshot_path),
+
+def import_with_checks(
+    guard: SafetyGuard,
+    ui: CandataUI,
+    target,
+    xlsx: Path,
+    expected_rows: int,
+    settings: ImportSettings,
+    *,
+    expected_windows: list[str],
+    screenshot_path: Path,
+    expected_total: float | None,
+    dialog_wait_seconds: float,
+    import_wait_seconds: float,
+    stop_before_ok: bool = False,
+    on_ok: Callable[[], None] = lambda: None,
+    say: Callable[[str], None] = print,
+) -> int:
+    """`import_lines` with the popup check it needs, for Candata's main window
+    `target` (its `pid` and `hwnd`): the one way `main.py fill` and
+    tools/demo_import.py run an import.
+
+    From just before OK, Candata's untitled import dialog may show (issue #82).
+    Once the import is checked, this waits up to `dialog_wait_seconds` for that
+    dialog to close, then checks once more with it no longer allowed, so one that
+    stays open still stops the run. Every window seen after OK is printed, whether
+    the import passed or stopped.
+    """
+    check = popup_check(
+        guard,
+        target.pid,
+        expected_windows,
+        screenshot_path,
+        import_titles=ui.titles,
+        main_hwnd=target.hwnd,
+        say=say,
+    )
+
+    def ok_clicked() -> None:
+        check.import_started()
+        on_ok()
+
+    try:
+        imported = import_lines(
+            guard,
+            import_actions(ui),
+            xlsx,
+            expected_rows,
+            settings,
+            expected_total=expected_total,
+            dialog_wait_seconds=dialog_wait_seconds,
+            import_wait_seconds=import_wait_seconds,
+            check_popups=check,
+            stop_before_ok=stop_before_ok,
+            on_ok=ok_clicked,
         )
-
-    return check_popups
+        if check.ok_clicked:
+            guard.wait_until(
+                lambda: (check(), not check.import_dialog_open())[-1],
+                timeout=dialog_wait_seconds,
+                what="Candata's untitled import window to close",
+            )
+            check.import_finished()
+            check()
+        return imported
+    finally:
+        if check.ok_clicked:
+            seen = check.seen_after_ok()
+            if not seen:
+                say("Windows seen after OK: none besides those open before")
+            for line in seen:
+                say(f"Window seen after OK: {line}")
 
 
 # -- main.py fill ------------------------------------------------------------------
@@ -538,26 +735,20 @@ def connect(
     def run_import(
         xlsx: Path, expected_rows: int, expected_total: float | None, on_ok: Callable[[], None]
     ) -> int:
-        ui = CandataUI(pywinauto, import_config, main_root(), target.pid, backend)
-        check_popups = popup_check(
+        return import_with_checks(
             guard,
-            target.pid,
-            expected_windows,
-            screenshots / "fill_popup_import.png",
-            import_titles=ui.titles,
-            say=say,
-        )
-        return import_lines(
-            guard,
-            import_actions(ui),
+            CandataUI(pywinauto, import_config, main_root(), target.pid, backend),
+            target,
             xlsx,
             expected_rows,
             import_settings(settings, import_config),
+            expected_windows=expected_windows,
+            screenshot_path=screenshots / "fill_popup_import.png",
             expected_total=expected_total,
             dialog_wait_seconds=control_wait,
             import_wait_seconds=import_wait,
-            check_popups=check_popups,
             on_ok=on_ok,
+            say=say,
         )
 
     steps = Steps(

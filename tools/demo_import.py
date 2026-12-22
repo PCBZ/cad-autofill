@@ -46,10 +46,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.fill import XLSX_FILE as FILE_NAME
-from src.rpa.importer import FILE_DIALOG, IMPORTER, ImporterError, import_lines
+from src.rpa.importer import FILE_DIALOG, IMPORTER, ImporterError
 from src.rpa.locate import ConfigError, PywinautoView, check_screen, load_config
 from src.rpa.safety import SafetyGuard, StopRun
-from src.rpa.windows import CandataUI, import_actions, import_settings, popup_check
+from src.rpa.windows import CandataUI, import_settings, import_with_checks
 from tools.dry_run_common import find_target, print_results, read_toml, wait_for_focus
 
 DEFAULT_CONFIG = Path("config/import_controls.toml")
@@ -174,26 +174,20 @@ def main(argv=None) -> int:
             wait_for_focus(guard, target.pid)
             guard.check_focus()
             # Prints each unexpected window as found, since a popup may be gone by
-            # the time a person looks.
-            check_popups = popup_check(
-                guard,
-                target.pid,
-                settings.get("rpa", {}).get("expected_windows", []),
-                screenshots / "demo_import_popup.png",
-                import_titles=ui.titles,
-            )
-
+            # the time a person looks, and every window seen after OK (issue #82).
             try:
-                imported = import_lines(
+                imported = import_with_checks(
                     guard,
-                    import_actions(ui),
+                    ui,
+                    target,
                     xlsx,
                     expected_rows,
                     settings_for_import,
+                    expected_windows=settings.get("rpa", {}).get("expected_windows", []),
+                    screenshot_path=screenshots / "demo_import_popup.png",
                     expected_total=expected_total,
                     dialog_wait_seconds=control_wait,
                     import_wait_seconds=import_wait,
-                    check_popups=check_popups,
                     stop_before_ok=args.stop_before_ok,
                 )
                 if args.stop_before_ok:
