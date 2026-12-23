@@ -16,6 +16,8 @@ sheet = "Invoice Details"   # TODO: confirm the exact sheet/tab name if Candata'
 #   type     text: written as text, so leading zeros and dots survive (HS codes)
 #            integer, decimal: written as numbers
 #   format   Excel number format for decimal columns (optional)
+#   remove_dots_and_spaces  text columns only: write the value with every dot and space
+#            removed (optional, default false)
 
 [[column]]
 heading = "英文产品名称"
@@ -31,6 +33,10 @@ type = "text"
 heading = "HS Code"
 field = "hs_code"   # as printed on the invoice; not corrected (design doc, scope)
 type = "text"
+# Candata reads 1234.56.78.90 itself, but not irregular forms such as 1234.5678 90: digits
+# only, confirmed by the Candata user (#81). The validator flags a code that is then not
+# 10 digits; shipment.json keeps the code as printed.
+remove_dots_and_spaces = true
 
 [[column]]
 heading = "数量"

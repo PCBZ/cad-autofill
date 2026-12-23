@@ -1,9 +1,10 @@
 """The invoice-lines import file (issue #11): output/<shipment>/invoice_lines.xlsx.
 
 Headings, column order and formats come from config/excel_template.toml, so a change
-in Candata's template is a config change. Values are written as extracted: HS codes as
-printed on the invoice (as text, so leading zeros and dots survive), units as on the
-invoice until Jev maps them to Candata unit codes (#19).
+in Candata's template is a config change. Values are written as extracted, except
+that a column with `remove_dots_and_spaces` (the HS code) has its dots and spaces
+removed, as Candata needs (#81); text columns stay text, so leading zeros survive.
+shipment.json keeps the code as printed.
 """
 
 import tomllib
@@ -15,7 +16,7 @@ from pydantic import Field, ValidationError, model_validator
 from xlsxwriter.exceptions import FileCreateError
 from xlsxwriter.format import Format
 
-from src.schema import Line, Strict
+from src.schema import Line, Strict, hs_for_candata
 
 TEMPLATE = Path(__file__).resolve().parent.parent / "config" / "excel_template.toml"
 FILE_NAME = "invoice_lines.xlsx"
@@ -39,6 +40,7 @@ class Column(Strict):
     field: str
     type: Literal["text", "integer", "decimal"]
     format: str = ""
+    remove_dots_and_spaces: bool = False
 
     @model_validator(mode="after")
     def _known_field(self) -> "Column":
@@ -52,6 +54,8 @@ class Column(Strict):
             )
         if self.format and self.type != "decimal":
             raise ValueError(f"{self.heading}: `format` is only for decimal columns")
+        if self.remove_dots_and_spaces and self.type != "text":
+            raise ValueError(f"{self.heading}: `remove_dots_and_spaces` is only for text columns")
         return self
 
 
@@ -116,8 +120,11 @@ def write_lines(lines: list[Line], path: Path, template: Template) -> int:
         for col, column in enumerate(template.column):
             value = getattr(line, column.field)
             if column.type == "text":
+                text = str(value)
+                if column.remove_dots_and_spaces:
+                    text = hs_for_candata(text)
                 # write_string, never write: a string starting with "=" stays text.
-                sheet.write_string(row, col, str(value), formats[col])
+                sheet.write_string(row, col, text, formats[col])
             else:
                 number = int(value) if column.type == "integer" else float(value)
                 sheet.write_number(row, col, number, formats[col])

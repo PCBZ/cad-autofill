@@ -75,7 +75,7 @@ LINES = [
     {
         "line_no": 1,
         "description": "bolts",
-        "hs_code": "7318.15",
+        "hs_code": "7318.15.00.10",
         "country_of_origin": "CN",
         "quantity": 100,
         "unit": "PCS",
@@ -85,7 +85,7 @@ LINES = [
     {
         "line_no": 2,
         "description": "nuts",
-        "hs_code": "7318.16",
+        "hs_code": "7318.16.00.10",
         "country_of_origin": "CN",
         "quantity": 900,
         "unit": "PCS",
@@ -532,7 +532,7 @@ class CrewRunTests(unittest.TestCase):
     def test_reconciler_does_not_get_the_lines(self):
         llm = fake_llm()
         self.extract(llm)
-        self.assertNotIn("7318.15", llm.prompts["reconciler"][0])
+        self.assertNotIn("7318.15.00.10", llm.prompts["reconciler"][0])
 
     def test_expected_output_reaches_the_model_unchanged(self):
         llm = fake_llm()

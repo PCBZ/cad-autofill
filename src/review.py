@@ -123,6 +123,11 @@ def _cannot_apply(field: str, accept: bool) -> str | None:
         return None
     if field == "lines":
         return "lines: invoice lines cannot be typed here; accept the issue or fix the documents"
+    if field.startswith("lines["):
+        return (
+            f"{field}: a line's value cannot be typed here; accept the issue (the xlsx then "
+            "has it as shown under for_candata, to fix in Candata) or fix the documents"
+        )
     if field == "invoice_total" or _header_name(field) in Header.model_fields:
         return None
     return f"{field}: not a field a value can be given for"
