@@ -75,6 +75,49 @@ class PopupPolicyTests(unittest.TestCase):
         self.assertEqual(p.unexpected([WindowId(8, ""), WindowId(9, "")]), [])
 
 
+class ImportDialogTests(unittest.TestCase):
+    """Issue #82: Candata's untitled dialog after OK passes only while importing."""
+
+    def policy(self, facts):
+        p = policy(facts)
+        p.main_hwnd = MAIN
+        return p
+
+    def test_passes_only_while_importing(self):
+        dialog = WindowId(9, "")
+        p = self.policy({9: (True, DIALOG_CLASS, MAIN)})
+        self.assertEqual(p.unexpected([dialog]), [dialog])  # before OK
+        p.importing = True
+        self.assertEqual(p.unexpected([dialog]), [])
+        p.importing = False
+        self.assertEqual(p.unexpected([dialog]), [dialog])  # after the import
+
+    def test_only_an_untitled_dialog_owned_by_the_main_window(self):
+        titled, other_owner, other_class = WindowId(9, "Error"), WindowId(10, ""), WindowId(11, "")
+        p = self.policy(
+            {
+                9: (True, DIALOG_CLASS, MAIN),
+                10: (True, DIALOG_CLASS, 5),
+                11: (True, "SWT_Window0", MAIN),
+            }
+        )
+        p.importing = True
+        current = [titled, other_owner, other_class]
+        self.assertEqual(p.unexpected(current), current)
+        self.assertEqual(p.import_dialogs(current), [])
+
+    def test_without_a_main_window_nothing_passes(self):
+        dialog = WindowId(9, "")
+        p = policy({9: (True, DIALOG_CLASS, MAIN)})
+        p.importing = True
+        self.assertEqual(p.unexpected([dialog]), [dialog])
+
+    def test_import_dialogs_lists_the_visible_ones_outside_the_baseline(self):
+        shown, hidden = WindowId(9, ""), WindowId(10, "")
+        p = self.policy({9: (True, DIALOG_CLASS, MAIN), 10: (False, DIALOG_CLASS, MAIN)})
+        self.assertEqual(p.import_dialogs([WindowId(MAIN, "Candata"), shown, hidden]), [shown])
+
+
 class ImportSettingsTests(unittest.TestCase):
     CONFIG = {"meta": {"column_mapping": ["A", "B"]}}
 

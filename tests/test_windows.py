@@ -178,6 +178,7 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual(kwargs["expected_total"], 9.5)
         self.assertEqual(kwargs["dialog_wait_seconds"], 3)
         self.assertEqual(kwargs["import_wait_seconds"], 7)
+        self.assertEqual(kwargs["check_popups"].policy.main_hwnd, 0x10)
         kwargs["on_ok"]()
         self.assertEqual(on_ok, [1])
 
@@ -272,6 +273,149 @@ class PopupCheckTests(unittest.TestCase):
         self.run_check([importer], import_titles=TITLES)  # no stop
         with self.assertRaises(StopRun):
             self.run_check([importer])
+
+
+DIALOG = WindowId(0x77, "")  # Candata's untitled dialog after OK (issue #82)
+FACTS = {0x77: (True, windows.DIALOG_CLASS, 0x10)}
+
+
+class ImportWithChecksTests(unittest.TestCase):
+    """The import every caller runs: Candata's untitled dialog passes only after OK
+    and must close once the import is checked; every window seen after OK is said."""
+
+    def setUp(self):
+        self.open = [WindowId(0x10, "Candata")]
+        self.said: list[str] = []
+        patches = [
+            patch.object(windows, "candata_windows", lambda pid: list(self.open)),
+            patch.object(
+                windows, "window_facts", lambda hwnd: FACTS.get(hwnd, (True, "SWT_Window0", 0))
+            ),
+            patch.object(windows, "describe", lambda hwnd: f"hwnd={hwnd:#x}"),
+            patch.object(windows, "save_screenshot", lambda path, say: True),
+            patch.object(windows, "import_actions", lambda ui: None),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def run_import(self, fake_import, *, stop_before_ok=False, on_ok=lambda: None):
+        guard = windows.SafetyGuard(42, register=lambda *a: None, unregister=lambda h: None)
+
+        def import_lines(guard_, actions, xlsx, rows, settings, **kwargs):
+            self.kwargs = kwargs
+            return fake_import(kwargs["check_popups"], kwargs["on_ok"])
+
+        with patch.object(windows, "import_lines", import_lines):
+            return windows.import_with_checks(
+                guard,
+                SimpleNamespace(titles=TITLES),
+                SimpleNamespace(pid=42, hwnd=0x10),
+                Path("x.xlsx"),
+                3,
+                None,
+                expected_windows=["Candata"],
+                screenshot_path=Path("shots/p.png"),
+                expected_total=None,
+                dialog_wait_seconds=0,
+                import_wait_seconds=1,
+                stop_before_ok=stop_before_ok,
+                on_ok=on_ok,
+                say=self.said.append,
+            )
+
+    def test_the_untitled_dialog_after_ok_passes_and_is_said(self):
+        oks = []
+
+        def fake_import(check, on_ok):
+            check()
+            on_ok()
+            self.open.append(DIALOG)
+            check()
+            self.open.remove(DIALOG)
+            return 3
+
+        self.assertEqual(self.run_import(fake_import, on_ok=lambda: oks.append(1)), 3)
+        self.assertEqual(oks, [1])
+        (line,) = self.said
+        self.assertRegex(
+            line,
+            r"^Window seen after OK: hwnd=0x77 title='' class='#32770' "
+            r"owner=the Candata main window, seen \d+\.\d-\d+\.\d s after OK \(1 check\(s\)\)$",
+        )
+
+    def test_the_same_dialog_before_ok_stops_the_run(self):
+        def fake_import(check, on_ok):
+            self.open.append(DIALOG)
+            check()
+
+        with self.assertRaisesRegex(StopRun, "unexpected window"):
+            self.run_import(fake_import)
+        self.assertEqual(self.said, ["unexpected window: hwnd=0x77"])
+
+    def test_a_dialog_still_open_once_the_import_is_checked_stops_the_run(self):
+        def fake_import(check, on_ok):
+            on_ok()
+            self.open.append(DIALOG)
+            check()
+            return 3
+
+        with self.assertRaisesRegex(StopRun, "untitled import window to close"):
+            self.run_import(fake_import)
+        self.assertIn("Window seen after OK: hwnd=0x77", self.said[-1])
+
+    def test_the_windows_seen_after_ok_are_said_when_the_import_fails(self):
+        def fake_import(check, on_ok):
+            on_ok()
+            self.open.append(DIALOG)
+            check()
+            raise ImporterError("imported 2 row(s), expected 3")
+
+        with self.assertRaisesRegex(ImporterError, "imported 2"):
+            self.run_import(fake_import)
+        self.assertIn("hwnd=0x77", self.said[-1])
+
+    def test_no_new_window_after_ok(self):
+        def fake_import(check, on_ok):
+            on_ok()
+            check()
+            return 3
+
+        self.run_import(fake_import)
+        self.assertEqual(self.said, ["Windows seen after OK: none besides those open before"])
+
+    def test_a_rehearsal_never_clicks_ok_and_says_nothing_about_it(self):
+        def fake_import(check, on_ok):
+            check()
+            return 3
+
+        self.assertEqual(self.run_import(fake_import, stop_before_ok=True), 3)
+        self.assertTrue(self.kwargs["stop_before_ok"])
+        self.assertEqual(self.said, [])
+
+    def test_seen_after_ok_counts_checks_and_times_from_ok(self):
+        times = iter([10.0, 10.5, 11.3])
+        guard = windows.SafetyGuard(42, register=lambda *a: None, unregister=lambda h: None)
+        check = windows.popup_check(
+            guard,
+            42,
+            ["Candata"],
+            Path("shots/p.png"),
+            main_hwnd=0x10,
+            say=self.said.append,
+            clock=lambda: next(times),
+        )
+        check.import_started()
+        self.open.append(WindowId(0x88, "Progress Information"))
+        check.policy.allowed_titles.add("Progress Information")
+        check()
+        check()
+        (line,) = check.seen_after_ok()
+        self.assertEqual(
+            line,
+            "hwnd=0x88 title='Progress Information' class='SWT_Window0' owner=0x0, "
+            "seen 0.5-1.3 s after OK (2 check(s))",
+        )
 
 
 class ImportActionsTests(unittest.TestCase):
