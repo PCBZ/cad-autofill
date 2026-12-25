@@ -13,6 +13,7 @@ from src.rpa.text_fields import (
     fill_header_fields,
     fill_text_field,
     format_value,
+    is_zero_default,
     values_match,
 )
 
@@ -93,6 +94,24 @@ def text_field(title: str = "Bill of Lading") -> dict:
     }
 
 
+def integer_field(title: str = "Count") -> dict:
+    return {
+        "screen": "cci",
+        "type": "integer",
+        "status": "verified",
+        "locator": {"title": title, "control_type": "Edit"},
+    }
+
+
+def decimal_field(title: str = "Weight") -> dict:
+    return {
+        "screen": "header",
+        "type": "decimal",
+        "status": "verified",
+        "locator": {"title": title, "control_type": "Edit"},
+    }
+
+
 class EscapeTests(unittest.TestCase):
     def test_plain_text_is_unchanged(self):
         self.assertEqual(escape_for_type_keys("ABCD1234567"), "ABCD1234567")
@@ -153,6 +172,22 @@ class ValuesMatchTests(unittest.TestCase):
 
     def test_non_numeric_read_back_never_matches_a_number_field(self):
         self.assertFalse(values_match("20", "not a number", "integer"))
+
+
+class IsZeroDefaultTests(unittest.TestCase):
+    def test_zero_in_its_different_forms_counts(self):
+        for value in ("0", "0.00", "0,00", "0.0", "00", " 0.00 ", "-0"):
+            for field_type in ("integer", "decimal"):
+                self.assertTrue(is_zero_default(value, field_type), (value, field_type))
+
+    def test_non_zero_and_non_numeric_values_do_not_count(self):
+        for value in ("1", "0.01", "1,234", "not a number", ",", ""):
+            self.assertFalse(is_zero_default(value, "decimal"), value)
+            self.assertFalse(is_zero_default(value, "integer"), value)
+
+    def test_a_zero_in_a_text_field_never_counts(self):
+        self.assertFalse(is_zero_default("0", "text"))
+        self.assertFalse(is_zero_default("0.00", "text"))
 
 
 class FillTextFieldTests(unittest.TestCase):
@@ -296,26 +331,75 @@ class FillTextFieldTests(unittest.TestCase):
     def test_integer_field_formats_before_typing(self):
         box = FakeBox()
         control = FakeCtrl("Count", "Edit")
-        field = {
-            "screen": "cci",
-            "type": "integer",
-            "status": "verified",
-            "locator": {"title": "Count", "control_type": "Edit"},
-        }
-        fill_text_field("packages", field, 20, root(control), guard(), box.actions())
+        fill_text_field("packages", integer_field(), 20, root(control), guard(), box.actions())
         self.assertEqual(box.value, "20")
 
     def test_decimal_field_formats_before_typing(self):
         box = FakeBox()
         control = FakeCtrl("Weight", "Edit")
-        field = {
-            "screen": "header",
-            "type": "decimal",
-            "status": "verified",
-            "locator": {"title": "Weight", "control_type": "Edit"},
-        }
-        fill_text_field("gross_weight", field, 1240, root(control), guard(), box.actions())
+        fill_text_field(
+            "gross_weight", decimal_field(), 1240, root(control), guard(), box.actions()
+        )
         self.assertEqual(box.value, "1240.00")
+
+    def test_integer_field_types_over_candatas_zero_default(self):
+        # A new CCI starts with a default 0 in Packages; it counts as empty.
+        box = FakeBox(initial="0")
+        control = FakeCtrl("Count", "Edit")
+        result = fill_text_field(
+            "packages", integer_field(), 20, root(control), guard(), box.actions()
+        )
+        self.assertEqual(result, "filled")
+        self.assertTrue(box.clicked)
+        self.assertEqual(box.value, "20")
+
+    def test_decimal_field_types_over_candatas_zero_default(self):
+        # A new entry starts with a default 0.00 in Gross Weight; it counts as empty.
+        box = FakeBox(initial="0.00")
+        control = FakeCtrl("Weight", "Edit")
+        result = fill_text_field(
+            "gross_weight", decimal_field(), 1240, root(control), guard(), box.actions()
+        )
+        self.assertEqual(result, "filled")
+        self.assertTrue(box.clicked)
+        self.assertEqual(box.value, "1240.00")
+
+    def test_decimal_field_types_over_a_comma_zero_default(self):
+        box = FakeBox(initial="0,00")
+        control = FakeCtrl("Weight", "Edit")
+        result = fill_text_field(
+            "gross_weight", decimal_field(), 1240, root(control), guard(), box.actions()
+        )
+        self.assertEqual(result, "filled")
+        self.assertEqual(box.value, "1240.00")
+
+    def test_a_non_zero_existing_decimal_still_stops(self):
+        box = FakeBox(initial="12.50")
+        control = FakeCtrl("Weight", "Edit")
+        with self.assertRaises(FillError):
+            fill_text_field(
+                "gross_weight", decimal_field(), 1240, root(control), guard(), box.actions()
+            )
+        self.assertFalse(box.clicked)
+        self.assertEqual(box.value, "12.50")
+
+    def test_a_non_zero_existing_integer_still_stops(self):
+        box = FakeBox(initial="5")
+        control = FakeCtrl("Count", "Edit")
+        with self.assertRaises(FillError):
+            fill_text_field("packages", integer_field(), 20, root(control), guard(), box.actions())
+        self.assertFalse(box.clicked)
+        self.assertEqual(box.value, "5")
+
+    def test_a_zero_in_a_text_box_is_still_a_value_that_stops(self):
+        box = FakeBox(initial="0")
+        control = FakeCtrl("Bill of Lading", "Edit")
+        with self.assertRaises(FillError):
+            fill_text_field(
+                "bl_number", text_field(), "ABCD1234567", root(control), guard(), box.actions()
+            )
+        self.assertFalse(box.clicked)
+        self.assertEqual(box.value, "0")
 
 
 class FillHeaderFieldsTests(unittest.TestCase):
