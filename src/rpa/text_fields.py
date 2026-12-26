@@ -29,6 +29,7 @@ from src.rpa.locate import FieldCheckError, View, resolve_control
 from src.rpa.safety import SafetyGuard
 
 TEXT_FIELD_TYPES = {"text", "integer", "decimal"}
+NUMERIC_FIELD_TYPES = {"integer", "decimal"}
 
 GROSS_WEIGHT_DECIMALS = 2  # NOT yet confirmed with the Candata user
 
@@ -56,6 +57,20 @@ def values_match(typed: str, read_back: str, field_type: str) -> bool:
     cleaned = read_back.replace(",", "").strip()
     try:
         return math.isclose(float(cleaned), float(typed), rel_tol=1e-9, abs_tol=1e-9)
+    except ValueError:
+        return False
+
+
+def is_zero_default(value: str, field_type: str) -> bool:
+    """Whether `value` is a numeric field's zero default -- `0`, `0.00`,
+    `0,00`, ... -- that Candata puts in a new entry's box (issue #87).
+    `fill_text_field` treats such a box as empty and types over it. Text
+    fields never count: a `0` in a text box is a real value."""
+    if field_type not in NUMERIC_FIELD_TYPES:
+        return False
+    cleaned = value.replace(",", "").strip()
+    try:
+        return float(cleaned) == 0
     except ValueError:
         return False
 
@@ -90,10 +105,11 @@ def fill_text_field(
     Returns `"filled"`, or `"skipped"` for an empty `value` (the box is left
     untouched). Raises `FillError` on anything that should stop the run: the
     field not `"verified"`, not exactly one control, a box that already holds
-    a different value, or a read-back mismatch. Raises `StopRun` (via `guard`)
-    for Esc, Candata losing focus, or `check_popups` finding an unexpected
-    window: all three are checked before every click, select-all and typed
-    chunk, and on every poll of the read-back wait.
+    a different value (a numeric field's zero default counts as empty, see
+    `is_zero_default`), or a read-back mismatch. Raises `StopRun` (via
+    `guard`) for Esc, Candata losing focus, or `check_popups` finding an
+    unexpected window: all three are checked before every click, select-all
+    and typed chunk, and on every poll of the read-back wait.
     """
 
     def tick() -> None:
@@ -119,6 +135,8 @@ def fill_text_field(
 
     current = actions.read_value(control).strip()
     text = format_value(value, field["type"])
+    if current and is_zero_default(current, field["type"]):
+        current = ""  # Candata's default zero in a new entry: counts as empty
     if current and not values_match(text, current, field["type"]):
         raise FillError(
             f"{field_name}: the box already holds a different value; not overwriting it"
