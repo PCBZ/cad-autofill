@@ -1,10 +1,11 @@
 """The invoice-lines import file (issue #11): output/<shipment>/invoice_lines.xlsx.
 
 Headings, column order and formats come from config/excel_template.toml, so a change
-in Candata's template is a config change. Values are written as extracted, except
-that a column with `remove_dots_and_spaces` (the HS code) has its dots and spaces
-removed, as Candata needs (#81); text columns stay text, so leading zeros survive.
-shipment.json keeps the code as printed.
+in Candata's template is a config change. Values are written as extracted, except the
+HS code: always written with its dots and spaces removed (`hs_for_candata`), the form
+Candata needs and the validator checks (#81). That is code, not a template setting,
+so a template cannot write one form while the validator checks another. Text columns
+stay text, so leading zeros survive. shipment.json keeps the code as printed.
 """
 
 import tomllib
@@ -40,7 +41,6 @@ class Column(Strict):
     field: str
     type: Literal["text", "integer", "decimal"]
     format: str = ""
-    remove_dots_and_spaces: bool = False
 
     @model_validator(mode="after")
     def _known_field(self) -> "Column":
@@ -54,8 +54,6 @@ class Column(Strict):
             )
         if self.format and self.type != "decimal":
             raise ValueError(f"{self.heading}: `format` is only for decimal columns")
-        if self.remove_dots_and_spaces and self.type != "text":
-            raise ValueError(f"{self.heading}: `remove_dots_and_spaces` is only for text columns")
         return self
 
 
@@ -121,7 +119,7 @@ def write_lines(lines: list[Line], path: Path, template: Template) -> int:
             value = getattr(line, column.field)
             if column.type == "text":
                 text = str(value)
-                if column.remove_dots_and_spaces:
+                if column.field == "hs_code":
                     text = hs_for_candata(text)
                 # write_string, never write: a string starting with "=" stays text.
                 sheet.write_string(row, col, text, formats[col])

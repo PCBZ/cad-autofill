@@ -110,18 +110,6 @@ class TemplateTests(unittest.TestCase):
         with self.assertRaisesRegex(excel_writer.TemplateError, "only for decimal"):
             self.load(text)
 
-    def test_the_repo_template_writes_the_hs_code_digits_only(self):
-        columns = {c.field: c for c in excel_writer.load_template().column}
-        self.assertTrue(columns["hs_code"].remove_dots_and_spaces)
-        self.assertFalse(columns["description"].remove_dots_and_spaces)
-
-    def test_remove_dots_and_spaces_only_on_text_columns(self):
-        text = TEMPLATE_TOML.replace(
-            'type = "integer"', 'type = "integer"\nremove_dots_and_spaces = true'
-        )
-        with self.assertRaisesRegex(excel_writer.TemplateError, "only for text"):
-            self.load(text)
-
     def test_bad_toml_and_missing_file(self):
         with self.assertRaisesRegex(excel_writer.TemplateError, "not valid TOML"):
             self.load("[meta\n")
@@ -150,26 +138,22 @@ class WriteTests(unittest.TestCase):
         sheet = self.write()
         rows = list(sheet.iter_rows(values_only=True))
         self.assertEqual(
-            rows, [("HS", "No", "Value"), ("7318.15.00.10", 1, 250.0), ("7318.16.00.10", 2, 2250.0)]
+            rows, [("HS", "No", "Value"), ("7318150010", 1, 250.0), ("7318160010", 2, 2250.0)]
         )
 
-    def test_hs_code_stays_text_with_leading_zero(self):
-        sheet = self.write(hs_code="0101.21.00")
-        cell = sheet["A2"]
-        self.assertEqual((cell.value, cell.data_type, cell.number_format), ("0101.21.00", "s", "@"))
-
-    def test_hs_code_digits_only_when_the_column_asks(self):
-        # Issue #81: Candata needs 1234.5678 90 as 1234567890; a leading zero stays.
-        text = TEMPLATE_TOML.replace(
-            'field = "hs_code"\ntype = "text"',
-            'field = "hs_code"\ntype = "text"\nremove_dots_and_spaces = true',
-        )
-        (self.path.parent.parent / "t.toml").write_text(text)
-        self.template = excel_writer.load_template(self.path.parent.parent / "t.toml")
-        for printed, written in (("1234.5678 90", "1234567890"), ("0101.21.00.10", "0101210010")):
+    def test_hs_code_is_written_without_dots_and_spaces(self):
+        # Issue #81: Candata needs 1234.5678 90 as 1234567890, whatever the template says;
+        # a leading zero stays, and anything else is left for the validator.
+        for printed, written in (
+            ("1234.5678 90", "1234567890"),
+            ("0101.21.00.10", "0101210010"),
+            ("N/A", "N/A"),
+        ):
             with self.subTest(printed=printed):
                 cell = self.write(hs_code=printed)["A2"]
-                self.assertEqual((cell.value, cell.data_type), (written, "s"))
+                self.assertEqual(
+                    (cell.value, cell.data_type, cell.number_format), (written, "s", "@")
+                )
 
     def test_text_starting_with_equals_is_not_a_formula(self):
         cell = self.write(hs_code="=SUM(1,2)")["A2"]
@@ -197,7 +181,7 @@ class WriteTests(unittest.TestCase):
         self.assertNotIn("inlineStr", sheet_xml)
         self.assertIn('t="s"', sheet_xml)
         self.assertIn("<t>HS</t>", shared)
-        self.assertIn("<t>7318.15.00.10</t>", shared)
+        self.assertIn("<t>7318150010</t>", shared)
 
     def test_no_lines_writes_only_the_headings(self):
         self.assertEqual(excel_writer.write_lines([], self.path, self.template), 0)
