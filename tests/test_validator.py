@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from pydantic import ValidationError
 
-from src.schema import Shipment
+from src.schema import Shipment, hs_for_candata
 from src.validator import validate
 
 TOLERANCE = 0.01
@@ -38,7 +38,7 @@ def make_shipment(**changes) -> dict:
             {
                 "line_no": 1,
                 "description": "bolts",
-                "hs_code": "7318.15",
+                "hs_code": "7318.15.00.10",
                 "country_of_origin": "CN",
                 "quantity": 100,
                 "unit": "PCS",
@@ -48,7 +48,7 @@ def make_shipment(**changes) -> dict:
             {
                 "line_no": 2,
                 "description": "nuts",
-                "hs_code": "7318.16",
+                "hs_code": "7318.16.00.10",
                 "country_of_origin": "CN",
                 "quantity": 900,
                 "unit": "PCS",
@@ -226,6 +226,62 @@ class AgreementTests(unittest.TestCase):
             [i.field for i in run(data).issues],
             ["invoice_total", "header.packages", "header.gross_weight"],
         )
+
+
+def with_hs_code(code: str) -> dict:
+    data = copy.deepcopy(make_shipment())
+    data["lines"][1]["hs_code"] = code
+    return data
+
+
+class HsCodeTests(unittest.TestCase):
+    """Issue #81: Candata needs the HS code as 10 digits, dots and spaces removed."""
+
+    def test_dots_and_spaces_are_removed_and_nothing_else(self):
+        self.assertEqual(hs_for_candata("1234.56.78.90"), "1234567890")  # standard
+        self.assertEqual(hs_for_candata("1234.5678 90"), "1234567890")  # irregular
+        self.assertEqual(hs_for_candata(" 1234\u00a05678\t90 "), "1234567890")  # other spaces
+        self.assertEqual(hs_for_candata("1234567890"), "1234567890")  # already plain
+        self.assertEqual(hs_for_candata("0101.21-00"), "010121-00")  # leading zero, a dash kept
+
+    def test_ten_digits_in_any_of_these_forms_pass(self):
+        for code in ("1234.56.78.90", "1234.5678 90", "1234567890", "0101.21.00.10"):
+            with self.subTest(code=code):
+                self.assertTrue(run(with_hs_code(code)).passed)
+
+    def test_a_short_code_is_flagged_not_padded(self):
+        result = run(with_hs_code("7318.16.00"))
+        self.assertFalse(result.passed)
+        (issue,) = result.issues
+        self.assertEqual(issue.field, "lines[2].hs_code")
+        self.assertEqual(issue.issue, "line 2: HS code '7318.16.00' has 8 digits, not 10")
+        self.assertEqual(issue.found, {"printed": "7318.16.00", "for_candata": "73181600"})
+
+    def test_a_long_code_is_flagged_not_cut(self):
+        (issue,) = run(with_hs_code("7318.16.00.10.1")).issues
+        self.assertIn("has 11 digits, not 10", issue.issue)
+
+    def test_other_characters_are_flagged(self):
+        for code in ("7318.16.OO.10", "7318-16-00-10", "７３１８１６００１０"):
+            with self.subTest(code=code):
+                (issue,) = run(with_hs_code(code)).issues
+                self.assertIn("is not only digits, dots and spaces", issue.issue)
+
+    def test_a_missing_code_is_flagged(self):
+        (issue,) = run(with_hs_code(" ")).issues
+        self.assertEqual(issue.issue, "line 2: HS code is missing")
+
+    def test_an_accepted_code_no_longer_blocks(self):
+        data = with_hs_code("7318.16.00")
+        data["review"] = [
+            {
+                "field": "lines[2].hs_code",
+                "action": "accepted",
+                "values": {"printed": "7318.16.00", "for_candata": "73181600"},
+                "note": "statistical suffix added in Candata",
+            }
+        ]
+        self.assertTrue(run(data).passed)
 
 
 class AcceptanceTests(unittest.TestCase):

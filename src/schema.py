@@ -7,6 +7,7 @@ models on the Candata computer too.
 """
 
 import datetime as dt
+import re
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -78,9 +79,22 @@ class Header(Strict):
     incoterms: HeaderField | None = None
 
 
+# Candata's Classification: the 10-digit Canadian tariff classification number.
+HS_DIGITS = 10
+
+
+def hs_for_candata(hs_code: str) -> str:
+    """The HS code with every dot and space removed (issue #81): Candata's Details
+    Importer reads `1234.56.78.90` itself, but not irregular forms such as
+    `1234.5678 90`. Nothing else is changed: a code that is still not 10 digits is
+    left for the validator to flag, never padded or cut."""
+    return re.sub(r"[.\s]", "", hs_code)
+
+
 class Line(Strict):
     """One invoice line. `hs_code` is kept as printed on the invoice (a string, so
-    leading zeros and dots survive)."""
+    leading zeros and dots survive); `hs_for_candata` gives the form written to
+    invoice_lines.xlsx."""
 
     line_no: int = Field(ge=1)
     description: str

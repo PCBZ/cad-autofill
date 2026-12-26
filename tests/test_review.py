@@ -121,6 +121,14 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(shipment.header.gross_weight.value, 1240)
         self.assertEqual(shipment.review, [])
 
+    def test_a_line_value_cannot_be_typed_only_accepted(self):
+        shipment = validated()
+        corrections = CorrectionsFile(
+            correction=[Correction(field="lines[2].hs_code", issue="x", value="7318160010")]
+        )
+        with self.assertRaisesRegex(review.ReviewError, r"lines\[2\].hs_code: a line's value"):
+            review.apply(shipment, corrections)
+
     def test_lines_can_be_accepted(self):
         shipment = validated(lines=[])
         corrections = CorrectionsFile(

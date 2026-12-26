@@ -29,8 +29,11 @@ type = "text"
 
 [[column]]
 heading = "HS Code"
-field = "hs_code"   # as printed on the invoice; not corrected (design doc, scope)
+field = "hs_code"
 type = "text"
+# Always written with its dots and spaces removed (#81): Candata reads 1234.56.78.90
+# itself, but not irregular forms such as 1234.5678 90. The validator flags a code that
+# is then not 10 digits; shipment.json keeps the code as printed.
 
 [[column]]
 heading = "数量"

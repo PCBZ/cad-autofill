@@ -439,7 +439,9 @@ class ReportTests(unittest.TestCase):
         ]
         report = generate_report("s1", shipment)
         self.assertIn("## HS code check\n\n1 of 2 line(s) fit", report)
-        self.assertIn("| 2 | 7318.16 | 7318.16 | does not fit the tariff text (0.91) |", report)
+        self.assertIn(
+            "| 2 | 7318.16.00.10 | 7318.16 | does not fit the tariff text (0.91) |", report
+        )
         self.assertNotIn("| 1 |", report)
 
     def test_each_result_reads_plainly(self):

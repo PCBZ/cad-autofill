@@ -424,7 +424,7 @@ class FlowTests(unittest.TestCase):
         from src.flow import OUTCOME_DONE
 
         def hs_checker(lines):
-            self.assertEqual([line.hs_code for line in lines], ["7318.15", "7318.16"])
+            self.assertEqual([line.hs_code for line in lines], ["7318.15.00.10", "7318.16.00.10"])
             return [
                 HsCheck(line_no=1, outcome="match", subheading="7318.15", probability=0.9),
                 HsCheck(line_no=2, outcome="mismatch", subheading="7318.16", probability=0.85),
@@ -442,8 +442,8 @@ class FlowTests(unittest.TestCase):
         classify = {s["name"]: s for s in self.spans()}["classify"]["attributes"]
         self.assertEqual((classify["hs_match"], classify["hs_mismatch"]), (1, 1))
         trace = (self.output_dir / "trace.jsonl").read_text()
-        # The full codes: a bare "7318" also turns up in random trace and span ids.
-        for code in ("7318.15", "7318.16"):
+        # Dotted forms only: a bare "7318" also turns up in random trace and span ids.
+        for code in ("7318.15.00.10", "7318.16.00.10", "7318.15", "7318.16"):
             self.assertNotIn(code, trace)
 
     def test_when_every_line_matches_nothing_is_flagged(self):

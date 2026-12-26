@@ -2,7 +2,10 @@
 
 * the sum of the invoice lines equals the invoice total, within a tolerance;
 * B/L number, packages, gross weight and consignee agree across the documents that
-  gave them (`HeaderField.found`): text fields as text, numbers as numbers.
+  gave them (`HeaderField.found`): text fields as text, numbers as numbers;
+* each line's HS code is 10 digits once its dots and spaces are removed, the form
+  written to invoice_lines.xlsx for Candata (#81). A shorter, longer or non-numeric
+  code is flagged, never padded or cut: accepting it writes it as shown.
 
 `validate` returns a `Validation`. An issue a person accepted at review (a
 `ReviewAccepted` record for the same field and the same values) stays in the report
@@ -14,12 +17,14 @@ import math
 from collections.abc import Callable
 
 from src.schema import (
+    HS_DIGITS,
     Document,
     ReviewAccepted,
     Scalar,
     Shipment,
     Validation,
     ValidationIssue,
+    hs_for_candata,
 )
 
 DOCUMENT_NAMES: dict[Document, str] = {"bl": "B/L", "ci": "CI", "emf": "EMF", "email": "email"}
@@ -29,6 +34,7 @@ def validate(shipment: Shipment, *, amount_tolerance: float) -> Validation:
     issues = [
         *_check_total(shipment, amount_tolerance),
         *_check_agreement(shipment),
+        *_check_hs_codes(shipment),
     ]
     accepted = [r for r in shipment.review if isinstance(r, ReviewAccepted)]
     for issue in issues:
@@ -83,6 +89,28 @@ def _check_agreement(shipment: Shipment) -> list[ValidationIssue]:
                 field=f"header.{name}",
                 issue=f"{', '.join(names[:-1])} and {names[-1]} disagree",
                 found=dict(readings),
+            )
+        )
+    return issues
+
+
+def _check_hs_codes(shipment: Shipment) -> list[ValidationIssue]:
+    issues = []
+    for line in sorted(shipment.lines, key=lambda line: line.line_no):
+        code = hs_for_candata(line.hs_code)
+        if code.isascii() and code.isdigit() and len(code) == HS_DIGITS:
+            continue
+        if not code:
+            problem = "is missing"
+        elif not (code.isascii() and code.isdigit()):
+            problem = f"{line.hs_code!r} is not only digits, dots and spaces"
+        else:
+            problem = f"{line.hs_code!r} has {len(code)} digits, not {HS_DIGITS}"
+        issues.append(
+            ValidationIssue(
+                field=f"lines[{line.line_no}].hs_code",
+                issue=f"line {line.line_no}: HS code {problem}",
+                found={"printed": line.hs_code, "for_candata": code},
             )
         )
     return issues

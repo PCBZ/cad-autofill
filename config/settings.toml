@@ -30,7 +30,7 @@ identify_by = "jev"
 [hs_check]
 # After validation passes, Jev checks each invoice line's goods description against the
 # Customs Tariff text of its HS code's first 6 digits (#19). It only flags lines in
-# validation_report.md; the xlsx keeps every code as printed. Below
+# validation_report.md; it changes no code in the xlsx. Below
 # [jev.thresholds] hs_check a line is "not checked".
 enabled = true
 # Built on this computer by `python tools/build_tariff.py` from `source` (CBSA's Customs
